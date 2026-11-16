@@ -90,7 +90,9 @@ def _click(page: Page, target: Locator, force: bool) -> None:
     """Click one resolved element: wait while disabled, dismiss a covering overlay, retry once."""
     try:
         if force:
-            target.click(force=True, timeout=DEFAULT_TIMEOUT_MS)
+            # A forced mouse click would land on whatever covers the target, so send the
+            # click event straight to the element.
+            target.dispatch_event("click", timeout=DEFAULT_TIMEOUT_MS)
             return
         try:
             expect(target).to_be_enabled(timeout=DEFAULT_TIMEOUT_MS)

@@ -7,16 +7,23 @@ import allure
 
 FIXTURE_PARAMS = ("page", "api")  # injected by the runtime, never shown in step titles
 SENSITIVE_WORDS = ("password", "token", "secret")
+FIELD_NAME_PARAMS = ("label", "text")  # args that name the field a `value` is typed into
 MAX_VALUE_LENGTH = 40
+
+
+def _is_sensitive(name) -> bool:
+    return isinstance(name, str) and any(word in name.lower() for word in SENSITIVE_WORDS)
 
 
 def _format_args(arguments: dict) -> str:
     """Render call arguments as 'name=value, ...' with secrets masked and long values cut."""
+    # A value typed into a field labelled e.g. "Password" is a secret too.
+    secret_field = any(_is_sensitive(arguments.get(param)) for param in FIELD_NAME_PARAMS)
     parts = []
     for name, value in arguments.items():
         if name in FIXTURE_PARAMS:
             continue
-        if any(word in name.lower() for word in SENSITIVE_WORDS):
+        if _is_sensitive(name) or (name == "value" and secret_field):
             shown = "***"
         else:
             shown = repr(value)

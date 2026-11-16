@@ -5,11 +5,12 @@ Every error names the step and field and says what to do instead, because the
 messages are fed back to the AI for a retry.
 """
 
+import difflib
 import keyword
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
 from blocks.telemetry import FIXTURE_PARAMS
 from engine.catalog import ACTIONS, LOCATOR_PARAMS
@@ -166,3 +167,76 @@ class TestOrchestrator(BaseModel):
 def validate_plan(data: dict) -> TestOrchestrator:
     """Validate raw AI output; raises pydantic.ValidationError with instructive messages."""
     return TestOrchestrator.model_validate(data)
+
+
+_PATTERN_HINTS = {
+    "step_id": "use 's' followed by a number, e.g. 's1', 's2'",
+    "test_id": "use lowercase letters, digits and underscores, e.g. 'login_shows_welcome'",
+    "requirement_id": "use 'REQ-' followed by capitals, digits or dashes, e.g. 'REQ-USERS-001'",
+    "var": "use the plain name given in an earlier step's save_as, e.g. 'user_id'",
+}
+
+
+def _error_location(loc: tuple, data) -> str:
+    """Dotted location, with 'steps.<i>' rewritten to 'steps[<step_id>]' when the raw step has one."""
+    if not loc:
+        return "plan"
+    parts = [str(part) for part in loc]
+    if len(loc) >= 2 and loc[0] == "steps" and isinstance(loc[1], int):
+        label = loc[1]
+        try:
+            step_id = data["steps"][loc[1]]["step_id"]
+            if isinstance(step_id, str) and step_id:
+                label = step_id
+        except (KeyError, IndexError, TypeError):
+            pass
+        parts[:2] = [f"steps[{label}]"]
+    return ".".join(parts)
+
+
+def _error_line(error: dict, where: str) -> str:
+    """One instructive line for a built-in Pydantic error."""
+    kind, value = error["type"], error["input"]
+    field = error["loc"][-1] if error["loc"] else None
+    if kind == "literal_error" and field == "action":
+        close = difflib.get_close_matches(str(value), list(ACTIONS), n=3, cutoff=0.4)
+        hint = f"did you mean {' or '.join(close)}?" if close else "no action has a similar name"
+        return f"{where}: unknown action {value!r}; {hint} Use only actions from the catalog"
+    if kind == "string_pattern_mismatch":
+        return f"{where}: {value!r} has the wrong format; {_PATTERN_HINTS.get(field, error['msg'])}"
+    if kind == "extra_forbidden":
+        model = TestStep if len(error["loc"]) > 2 else TestOrchestrator
+        return f"{where}: unknown field; remove it. Allowed fields: {', '.join(model.model_fields)}"
+    if kind == "missing":
+        return f"{where}: required field is missing; add it"
+    return f"{where}: {error['msg']}"
+
+
+def plan_errors(data: dict) -> list[str]:
+    """All problems of a raw plan as readable lines keyed by step_id ([] if valid): AI retry feedback."""
+    try:
+        validate_plan(data)
+        return []
+    except ValidationError as exc:
+        errors = exc.errors()
+
+    lines = []
+    for error in errors:
+        loc = error["loc"]
+        if error["type"] == "value_error":
+            # Our own validators: one ready-made, step_id-based line per problem.
+            # (A step whose own step_id is invalid is named by its location instead.)
+            fallback = _error_location(loc[:2], data) + "."
+            lines.extend(
+                fallback + line.removeprefix("step.") if line.startswith("step.") else line
+                for line in str(error["ctx"]["error"]).splitlines()
+            )
+        elif len(loc) > 4 and loc[0] == "steps" and loc[2] == "args":
+            # An arg value matched no allowed type; Pydantic reports once per type, we say it once.
+            lines.append(
+                f"{_error_location(loc[:4], data)}: must be a string, number, boolean, null "
+                'or {"var": "<name>"}; lists and nested objects are not allowed'
+            )
+        else:
+            lines.append(_error_line(error, _error_location(loc, data)))
+    return list(dict.fromkeys(lines))

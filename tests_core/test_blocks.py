@@ -138,3 +138,91 @@ def test_smart_click_falls_back_to_visible_text_for_the_default_role(logged_in_p
     ui_blocks.smart_click(logged_in_page, "Settings")  # a link, not a button
 
     assert logged_in_page.url.endswith("#settings")
+
+
+# --- Block paths the demo app cannot reach: small synthetic pages ------------------
+
+# A Save button that reports through a status element, under a full-page overlay.
+COVERED_PAGE = """
+<button type="button" onclick="document.querySelector('output').textContent = 'Saved'">Save</button>
+<output></output>
+<div %s style="position: fixed; inset: 0; background: rgba(0, 0, 0, 0.3)">
+  <button type="button" style="position: absolute; bottom: 0; right: 0"
+          onclick="this.parentElement.remove()">%s</button>
+</div>
+"""
+
+FORM_PAGE = """
+<form onsubmit="event.preventDefault(); document.querySelector('output').textContent = 'Searched: ' + this.q.value">
+  <label>Search <input name="q" value="wire"></label>
+</form>
+<output></output>
+"""
+
+# The overlay only appears once the mouse starts moving, i.e. during the first click attempt.
+SHOW_OVERLAY_ON_FIRST_MOUSE_MOVE = """
+<script>
+  document.addEventListener("mousemove", () => { document.querySelector("div").hidden = false; }, { once: true });
+</script>
+"""
+
+
+@pytest.mark.ui
+def test_overlay_without_a_known_dismiss_button_is_reported(page, monkeypatch):
+    monkeypatch.setattr(ui_blocks, "DEFAULT_TIMEOUT_MS", 800)
+    page.set_content(COVERED_PAGE % ("", "Continue"))
+
+    with pytest.raises(TimeoutError, match="another element covers it and offers no dismiss button"):
+        ui_blocks.smart_click(page, "Save")
+
+    expect(page.get_by_role("status")).to_have_text("")
+    expect(page.get_by_role("button", name="Continue")).to_be_visible()
+
+
+@pytest.mark.ui
+def test_force_click_reaches_a_target_under_an_overlay(page):
+    page.set_content(COVERED_PAGE % ("", "Continue"))
+
+    ui_blocks.smart_click(page, "Save", force=True)
+
+    ui_blocks.expect_toast(page, "Saved")
+    expect(page.get_by_role("button", name="Continue")).to_be_visible()  # overlay untouched
+
+
+@pytest.mark.ui
+def test_overlay_that_appears_during_the_click_is_dismissed_on_retry(page, monkeypatch):
+    monkeypatch.setattr(ui_blocks, "DEFAULT_TIMEOUT_MS", 1500)
+    page.set_content(COVERED_PAGE % ("hidden", "Close") + SHOW_OVERLAY_ON_FIRST_MOUSE_MOVE)
+    dismissals = []
+    real_dismiss_cover = ui_blocks._dismiss_cover
+
+    def recording_dismiss_cover(page, target):
+        dismissals.append(real_dismiss_cover(page, target))
+        return dismissals[-1]
+
+    monkeypatch.setattr(ui_blocks, "_dismiss_cover", recording_dismiss_cover)
+
+    ui_blocks.smart_click(page, "Save")
+
+    ui_blocks.expect_toast(page, "Saved")
+    # Nothing to dismiss before the first attempt; dismissed only after that attempt failed.
+    assert dismissals == [False, True]
+
+
+@pytest.mark.ui
+def test_smart_fill_press_enter_submits_the_form(page):
+    page.set_content(FORM_PAGE)
+
+    ui_blocks.smart_fill(page, "Search", "mouse", press_enter=True)
+
+    ui_blocks.expect_toast(page, "Searched: mouse")
+
+
+@pytest.mark.ui
+def test_smart_fill_without_clear_first_appends(page):
+    page.set_content(FORM_PAGE)
+
+    ui_blocks.smart_fill(page, "Search", "less", clear_first=False)
+
+    expect(page.get_by_label("Search")).to_have_value("wireless")
+    expect(page.get_by_role("status")).to_have_text("")  # no Enter, so nothing was submitted

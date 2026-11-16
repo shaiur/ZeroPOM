@@ -8,9 +8,9 @@ import pytest
 from pydantic import ValidationError
 
 from blocks import macro_blocks
-from blocks.telemetry import step_logger
+from blocks.telemetry import _format_args, step_logger
 from engine import catalog, schema
-from engine.schema import validate_plan
+from engine.schema import plan_errors, validate_plan
 
 
 def step(step_id: str, action: str, save_as: str | None = None, **args) -> dict:
@@ -238,6 +238,62 @@ def test_exactly_40_steps_are_accepted():
     assert len(validate_plan(plan(*steps)).steps) == 40
 
 
+# --- plan_errors: retry feedback keyed by step_id ---------------------------------
+
+
+def test_plan_errors_is_empty_for_a_valid_plan():
+    assert plan_errors(plan(CREATE_USER, ASSERTION)) == []
+
+
+def test_plan_errors_names_the_step_id_for_builtin_errors():
+    lines = plan_errors(
+        plan(
+            step("s1", "ui.open_page"),
+            step("s2", "ui.click", text="Log in"),
+            {**step("s3", "ui.expect_visible", text="Users"), "comment": "check"},
+            step("step-4", "ui.expect_visible", text="Users"),
+        )
+    )
+
+    assert len(lines) == 3
+    unknown_action, extra_field, bad_step_id = lines
+    assert unknown_action.startswith("steps[s2].action: unknown action 'ui.click'; did you mean ui.smart_click")
+    assert extra_field == "steps[s3].comment: unknown field; remove it. Allowed fields: step_id, action, args, save_as"
+    assert bad_step_id.startswith("steps[step-4].step_id: 'step-4' has the wrong format; use 's' followed by a number")
+
+
+def test_plan_errors_falls_back_to_the_index_without_a_step_id():
+    lines = plan_errors(plan({"action": "ui.expect_visible", "args": {"text": "#users"}}))
+
+    assert "steps[0].step_id: required field is missing; add it" in lines
+    assert any(line.startswith("steps[0].args.text: looks like a CSS selector") for line in lines)
+
+
+def test_plan_errors_keeps_custom_messages_one_per_line():
+    lines = plan_errors(plan(step("s1", "ui.smart_click", save_as="result", selector="Save")))
+
+    assert lines == [
+        "s1.args.selector: unknown argument for ui.smart_click; allowed arguments: text, role, exact, within, force",
+        "s1.args: missing required argument 'text' for ui.smart_click; add it",
+        "s1.save_as: ui.smart_click does not return a value; remove save_as",
+        "steps: the plan asserts nothing; add at least one ui.expect_* or check.* step",
+    ]
+
+
+def test_plan_errors_reports_a_non_scalar_arg_once():
+    lines = plan_errors(plan(step("s1", "check.equal", actual=["a"], expected="a")))
+
+    assert len(lines) == 1 and lines[0].startswith("steps[s1].args.actual: must be a string, number, boolean, null")
+
+
+def test_plan_errors_handles_top_level_problems():
+    lines = plan_errors(plan(ASSERTION, test_id="New User", author="AI"))
+
+    assert lines[0].startswith("test_id: 'New User' has the wrong format; use lowercase letters")
+    assert lines[1] == "author: unknown field; remove it. Allowed fields: test_id, requirement_id, title, steps"
+    assert len(plan_errors("not a plan")) == 1
+
+
 # --- Catalog and block rules ---------------------------------------------------
 
 
@@ -342,3 +398,28 @@ def test_step_logger_preserves_signature_and_marks_blocks():
     assert list(inspect.signature(_failing_block).parameters) == ["page", "text", "password", "api_token", "client_secret"]
     assert _failing_block._zeropom_block is True
     assert _failing_block.__doc__ == "A stand-in block that always fails."
+
+
+def test_title_masks_a_value_typed_into_a_sensitive_field():
+    assert _format_args({"page": object(), "label": "Password", "value": "x"}) == "label='Password', value=***"
+    assert _format_args({"label": "API token", "value": "abc"}) == "label='API token', value=***"
+    assert _format_args({"text": "Client SECRET", "value": "abc"}) == "text='Client SECRET', value=***"
+
+
+def test_title_shows_a_value_typed_into_an_ordinary_field():
+    assert _format_args({"page": object(), "label": "Name", "value": "Dana"}) == "label='Name', value='Dana'"
+    assert _format_args({"label": "Password", "exact": True}) == "label='Password', exact=True"
+
+
+def test_smart_fill_step_title_masks_the_password_value():
+    @step_logger
+    def smart_fill(page, label, value):
+        raise LookupError("no such field")
+
+    with pytest.raises(LookupError) as masked:
+        smart_fill(None, label="Password", value="admin123")
+    with pytest.raises(LookupError) as shown:
+        smart_fill(None, "Name", "Dana")
+
+    assert str(masked.value) == "test_schema.smart_fill(label='Password', value=***): no such field"
+    assert str(shown.value) == "test_schema.smart_fill(label='Name', value='Dana'): no such field"
