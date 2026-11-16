@@ -4,7 +4,6 @@ Generated tests contain no setup code; they only request these fixtures.
 """
 
 import json
-import os
 import socket
 import threading
 import time
@@ -15,6 +14,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 
+from agents.llm import setting
 from demo_app.server import VALID_PASSWORD, VALID_USERNAME, app
 
 SERVER_START_TIMEOUT_S = 10
@@ -76,13 +76,14 @@ def base_url(app_server):
 
 
 @pytest.fixture(scope="session")
-def browser_type_launch_args(browser_type_launch_args):
-    """Launch the Chromium build named by ZEROPOM_CHROMIUM_EXE; unset means Playwright's own default.
+def browser_type_launch_args(browser_type_launch_args, pytestconfig):
+    """In --headed runs, launch the Chromium build named by ZEROPOM_CHROMIUM_EXE (environment or .env).
 
-    For machines where the default build is blocked (e.g. by Windows Smart App Control).
+    For machines where Playwright's own headed build is blocked (e.g. by Windows Smart App Control).
+    Unset, or without --headed, Playwright's default is used.
     """
-    exe = os.environ.get(CHROMIUM_EXE_ENV)
-    if not exe:
+    exe = setting(CHROMIUM_EXE_ENV)
+    if not exe or not pytestconfig.getoption("headed"):
         return browser_type_launch_args
     if not Path(exe).is_file():
         pytest.fail(f"{CHROMIUM_EXE_ENV} points to a file that does not exist: {exe}")
