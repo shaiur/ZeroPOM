@@ -19,6 +19,10 @@ PROJECT = Path(__file__).resolve().parent.parent
 PRD_PATH = PROJECT / "prd" / "zeropom_demo_prd.md"
 SKILL_PATH = PROJECT / "skills" / "generator_skill.md"
 FAKE_KEY = "sk-test-123"
+STEP3_PLAN_IDS = {
+    "account_menu_profile", "api_user_visible_in_table", "cart_totals_ui_and_api",
+    "delete_user_from_table", "login_through_cookie_overlay", "ui_user_readable_via_api",
+}  # fmt: skip
 
 
 @pytest.fixture(autouse=True)
@@ -374,6 +378,8 @@ def test_mock_generation_end_to_end(tmp_path):
     from engine.schema import validate_plan
 
     dirs = work_dirs(tmp_path)
+    for test_id in STEP3_PLAN_IDS:  # the folder of existing plans, as it was after Step 3
+        (dirs["plans_dir"] / f"{test_id}.json").write_text("{}", encoding="utf-8")
     report = []
     summary = generator_agent.run(PRD_PATH, std_dir=tmp_path / "std", report=report.append, **dirs)
 
@@ -385,12 +391,11 @@ def test_mock_generation_end_to_end(tmp_path):
 
     staged = sorted(dirs["candidates_dir"].glob("*.json"))
     assert len(staged) == 12
-    real_plan_ids = {path.stem for path in (PROJECT / "plans").glob("*.json")}
     for path in staged:
         plan = json.loads(path.read_text(encoding="utf-8"))
         validate_plan(plan)  # raises if invalid
         assert path.stem == plan["test_id"]
-        assert plan["test_id"] not in real_plan_ids  # new ids, no collision with the Step 3 plans
+        assert plan["test_id"] not in STEP3_PLAN_IDS  # new ids, no collision with the Step 3 plans
     assert len(read_feedback(dirs["feedback_path"])) == 1  # only the auto-rejection; no candidate is a decision yet
 
 

@@ -118,14 +118,16 @@ def test_arg_key_order_does_not_change_the_output():
 
 
 def test_the_six_sample_plans_exist():
-    assert [path.stem for path in SAMPLE_PLANS] == [
+    """The Step 3 plans stay; plans approved later through the review gate may sit beside them."""
+    step3_plans = {
         "account_menu_profile",
         "api_user_visible_in_table",
         "cart_totals_ui_and_api",
         "delete_user_from_table",
         "login_through_cookie_overlay",
         "ui_user_readable_via_api",
-    ]
+    }
+    assert step3_plans <= {path.stem for path in SAMPLE_PLANS}
 
 
 @pytest.mark.parametrize("plan_path", SAMPLE_PLANS, ids=lambda path: path.stem)
@@ -155,7 +157,7 @@ def test_check_passes_on_the_real_tree(capsys):
     plans, out = REPO_ROOT / "plans", REPO_ROOT / "generated_tests"
 
     assert transpiler.main(["--check", "--plans", str(plans), "--out", str(out)]) == 0
-    assert "Up to date: 6 plan(s)" in capsys.readouterr().out
+    assert f"Up to date: {len(list(plans.glob('*.json')))} plan(s)" in capsys.readouterr().out
 
 
 # --- 4. Injection safety ---------------------------------------------------------

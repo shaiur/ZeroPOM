@@ -1,0 +1,112 @@
+[
+  {
+    "test_id": "valid_login_shows_welcome",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  },
+  {
+    "test_id": "login_wrong_password_shows_error",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  },
+  {
+    "test_id": "login_unknown_user_shows_error",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  },
+  {
+    "test_id": "api_created_editor_has_role_in_table",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  },
+  {
+    "test_id": "form_user_stored_with_typed_values",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  },
+  {
+    "test_id": "delete_user_confirmation",
+    "decision": "edit",
+    "category": "missing_assertion",
+    "note": "The plan only checked the 'User deleted' toast. A toast does not prove the row is gone: added a check that Dana Mizrahi's row disappears and Alice Cohen's row remains.",
+    "edited_plan": {
+      "test_id": "delete_user_confirmation",
+      "requirement_id": "REQ-USERS-03",
+      "title": "Deleting a user shows a confirmation and removes the row",
+      "start": "logged_in",
+      "steps": [
+        {
+          "step_id": "s1",
+          "action": "ui.click_in_table_row",
+          "args": {
+            "row_text": "Dana Mizrahi",
+            "button_text": "Delete"
+          }
+        },
+        {
+          "step_id": "s2",
+          "action": "ui.expect_toast",
+          "args": {
+            "text": "User deleted"
+          }
+        },
+        {
+          "step_id": "s3",
+          "action": "ui.expect_table_row",
+          "args": {
+            "row_text": "Dana Mizrahi",
+            "present": false
+          }
+        },
+        {
+          "step_id": "s4",
+          "action": "ui.expect_table_row",
+          "args": {
+            "row_text": "Alice Cohen"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "test_id": "search_users_by_name_filters_table",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  },
+  {
+    "test_id": "search_users_by_email_fragment",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  },
+  {
+    "test_id": "search_users_clear_restores_rows",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  },
+  {
+    "test_id": "cart_two_products_total",
+    "decision": "reject",
+    "category": "wrong_data",
+    "note": "Expected total 64.0 is wrong: Wireless Mouse 24.99 + USB-C Hub 39.50 = 64.49. The model did the arithmetic wrong; rejected instead of patched so the mistake is counted in the feedback."
+  },
+  {
+    "test_id": "account_menu_settings_link",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  },
+  {
+    "test_id": "account_menu_logout_shows_login_form",
+    "decision": "approve",
+    "category": null,
+    "note": ""
+  }
+]
