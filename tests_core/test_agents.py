@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from agents import generator_agent, llm
+from engine import mutation_check
 
 PROJECT = Path(__file__).resolve().parent.parent
 PRD_PATH = PROJECT / "prd" / "zeropom_demo_prd.md"
@@ -37,6 +38,18 @@ def offline_mock_mode(monkeypatch, tmp_path):
         raise AssertionError("tests must never touch the network (urlopen was not monkeypatched)")
 
     monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    # These tests are about generation and review; the real mutation check (subprocess runs of the
+    # browser tests) is exercised in test_mutation.py. Here it answers instantly.
+    monkeypatch.setattr(mutation_check, "run_mutation_check", unmeasured_mutation_check)
+
+
+def unmeasured_mutation_check(test_file, requirement_id, *, mutants=None, workers=None) -> dict:
+    """Stand-in for run_mutation_check: a passing test that no mutant can measure."""
+    return {
+        "test_file": Path(test_file).name, "requirement_id": requirement_id, "healthy_passed": True,
+        "relevant": [], "killed": [], "survived": [], "kill_rate": None, "verdict": "not_measurable",
+        "warnings": [], "failure_excerpt": None, "duration_s": 0.0,
+    }  # fmt: skip
 
 
 def write_mock(mock_dir: Path, purpose: str, key: str, content: str, suffix: str = ".json") -> None:
@@ -385,13 +398,15 @@ def test_mock_generation_end_to_end(tmp_path):
 
     # REQ-CART-02 needed api.clear_cart; since that block exists, its first answer is valid.
     assert summary == {"requirements": 9, "std_written": 9, "staged": 13, "auto_rejected": 0, "retries": 1, "failed": 0}
-    assert len(report) == 9
+    assert len([line for line in report if not line.startswith(" ")]) == 9  # one summary line per requirement
+    assert sum("mutation check" in line for line in report) == 13  # plus one line per checked candidate
     assert sorted(path.stem for path in (tmp_path / "std").glob("*.md")) == sorted(
         r["id"] for r in generator_agent.read_prd(PRD_PATH)
     )
 
-    staged = sorted(dirs["candidates_dir"].glob("*.json"))
+    staged = review_gate.list_candidates(dirs["candidates_dir"])
     assert len(staged) == 13
+    assert len(list(dirs["candidates_dir"].glob("*.mutation.json"))) == 13  # one mutation result per candidate
     for path in staged:
         plan = json.loads(path.read_text(encoding="utf-8"))
         validate_plan(plan)  # raises if invalid
@@ -759,7 +774,7 @@ def test_record_decision_validates_and_appends_json_lines(tmp_path):
     assert [json.loads(line) for line in lines] == [first, second]
     assert list(first) == [
         "timestamp", "test_id", "requirement_id", "skill_version", "decision", "category", "note",
-        "generated_plan", "approved_plan", "diff", "errors",
+        "generated_plan", "approved_plan", "diff", "errors", "mutation",
     ]  # fmt: skip
     assert first["category"] is None
     assert first["skill_version"] == 1

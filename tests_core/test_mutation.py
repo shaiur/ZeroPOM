@@ -310,3 +310,201 @@ def test_the_cli_writes_the_report_for_chosen_tests(tmp_path, capsys):
     assert "account_menu_profile" in out and "Total time:" in out
     assert "| account_menu_profile | REQ-NAV-01 | not_measurable | - | - |" in report.read_text(encoding="utf-8")
     assert mutation_check.main(["--only", "no_such_test", "--report", str(report)]) == 2
+
+
+# --- mutation in the generator and the review gate --------------------------------------
+
+import urllib.request  # noqa: E402
+
+from agents import generator_agent, llm, review_gate  # noqa: E402
+
+SKILL_PATH = PROJECT / "skills" / "generator_skill.md"
+
+
+@pytest.fixture
+def offline_llm(monkeypatch, tmp_path):
+    """Mock LLM backend, no settings from the developer's .env, and no network."""
+    monkeypatch.setenv("ZEROPOM_LLM", "mock")
+    monkeypatch.setattr(llm, "ENV_FILE", tmp_path / "no-such.env")
+
+    def no_network(request, timeout=None):
+        raise AssertionError("tests must never touch the network")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+
+
+def v1_skill(tmp_path: Path) -> Path:
+    """A copy of the skill with the version-1 header, so the v1 mock answers are used."""
+    lines = SKILL_PATH.read_text(encoding="utf-8").splitlines()
+    path = tmp_path / "skill_v1.md"
+    path.write_text("\n".join(["skill_version: 1", *lines[1:]]) + "\n", encoding="utf-8")
+    return path
+
+
+def gen_dirs(tmp_path: Path) -> dict:
+    return {
+        "plans_dir": tmp_path / "plans",
+        "candidates_dir": tmp_path / "candidates",
+        "feedback_path": tmp_path / "feedback" / "feedback.jsonl",
+        "skill_path": v1_skill(tmp_path),
+    }
+
+
+def feedback(dirs: dict) -> list[dict]:
+    path = dirs["feedback_path"]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def std(req_id: str) -> str:
+    return (PROJECT / "agents" / "mock_responses" / "std" / f"{req_id}.md").read_text(encoding="utf-8")
+
+
+def answer_with(monkeypatch, tmp_path: Path, req_id: str, plans: list[dict]) -> None:
+    mock_dir = tmp_path / "mocks"
+    (mock_dir / "plan").mkdir(parents=True, exist_ok=True)
+    (mock_dir / "plan" / f"{req_id}.json").write_text(json.dumps(plans), encoding="utf-8")
+    monkeypatch.setattr(llm, "MOCK_DIR", mock_dir)
+
+
+def stub_check(monkeypatch, result: dict | Exception) -> list[str]:
+    """Replace the real mutation check; returns the list of checked test files."""
+    checked = []
+
+    def fake(test_file, requirement_id, *, mutants=None, workers=None):
+        checked.append(Path(test_file).name)
+        if isinstance(result, Exception):
+            raise result
+        return {**result, "test_file": Path(test_file).name, "requirement_id": requirement_id}
+
+    monkeypatch.setattr(mutation_check, "run_mutation_check", fake)
+    return checked
+
+
+WEAK_DELETE = {
+    **fake_result("REQ-USERS-03", ["create_user_noop", "delete_user_noop", "search_ignored"], ["create_user_noop"], "weak"),
+    "failure_excerpt": None, "duration_s": 1.0,
+}  # fmt: skip
+
+
+def test_the_generator_auto_rejects_the_toast_only_delete_as_an_empty_test(tmp_path, offline_llm):
+    dirs = gen_dirs(tmp_path)
+
+    staged = generator_agent.generate_plans("REQ-USERS-03", std("REQ-USERS-03"), **dirs)
+
+    assert staged == []  # the v1 answer only checks the toast: no USERS mutant is noticed
+    assert review_gate.list_candidates(dirs["candidates_dir"]) == []
+    assert (dirs["candidates_dir"] / "rejected" / "delete_user_confirmation.json").is_file()
+    (record,) = feedback(dirs)
+    assert (record["decision"], record["category"]) == ("auto_rejected", "empty_test")
+    assert record["mutation"]["verdict"] == "empty_test"
+    assert record["mutation"]["survived"] == ["create_user_noop", "delete_user_noop", "search_ignored"]
+    assert "kills none of the relevant mutants" in record["note"]
+    assert record["generated_plan"]["test_id"] == "delete_user_confirmation"
+
+
+def test_the_generator_auto_rejects_a_plan_that_fails_on_the_healthy_app(tmp_path, offline_llm, monkeypatch):
+    plan = {
+        "test_id": "cart_shows_five", "requirement_id": "REQ-CART-01", "title": "Wrong badge",
+        "steps": [{"step_id": "s1", "action": "ui.expect_visible", "args": {"text": "Cart (5)", "timeout_ms": 300}}],
+    }  # fmt: skip
+    answer_with(monkeypatch, tmp_path, "REQ-CART-01", [plan])
+    dirs = gen_dirs(tmp_path)
+
+    assert generator_agent.generate_plans("REQ-CART-01", std("REQ-CART-01"), **dirs) == []
+
+    (record,) = feedback(dirs)
+    assert (record["decision"], record["category"]) == ("auto_rejected", "fails_on_healthy")
+    assert record["mutation"]["healthy_passed"] is False
+    assert "Cart (5)" in record["mutation"]["failure_excerpt"]
+    assert "fails on the healthy app" in record["note"]
+
+
+def test_a_weak_candidate_is_kept_with_its_result_and_the_preview_warns(tmp_path, offline_llm, monkeypatch):
+    checked = stub_check(monkeypatch, WEAK_DELETE)
+    dirs = gen_dirs(tmp_path)
+
+    staged = generator_agent.generate_plans("REQ-USERS-03", std("REQ-USERS-03"), **dirs)
+
+    assert [plan["test_id"] for plan in staged] == ["delete_user_confirmation"]
+    assert checked == ["test_delete_user_confirmation.py"]
+    candidate = dirs["candidates_dir"] / "delete_user_confirmation.json"
+    saved = json.loads((dirs["candidates_dir"] / "delete_user_confirmation.mutation.json").read_text(encoding="utf-8"))
+    assert saved["verdict"] == "weak"
+    assert review_gate.list_candidates(dirs["candidates_dir"]) == [candidate]  # the result is not a candidate
+    assert "delete_user_confirmation.mutation" not in generator_agent.existing_test_ids(**{
+        k: dirs[k] for k in ("plans_dir", "candidates_dir")
+    })  # fmt: skip
+
+    text = review_gate.preview(candidate, std_dir=PROJECT / "std")
+    assert "Mutation check: weak (killed 1/3)" in text
+    assert "Survived delete_user_noop: this test would still pass if deleting a user did nothing." in text
+    assert text.index("Generated test") < text.index("Mutation check")
+
+
+def test_the_feedback_record_carries_the_mutation_result_and_the_result_file_is_cleaned_up(tmp_path, offline_llm, monkeypatch):
+    stub_check(monkeypatch, WEAK_DELETE)
+    dirs = gen_dirs(tmp_path)
+    generator_agent.generate_plans("REQ-USERS-03", std("REQ-USERS-03"), **dirs)
+    candidate = dirs["candidates_dir"] / "delete_user_confirmation.json"
+    gate = {"plans_dir": tmp_path / "plans", "tests_dir": tmp_path / "tests", "feedback_path": dirs["feedback_path"],
+            "skill_path": dirs["skill_path"]}  # fmt: skip
+
+    record = review_gate.decide(candidate, "approved", **gate)
+
+    assert record["mutation"]["verdict"] == "weak"
+    assert feedback(dirs)[-1]["mutation"]["survived"] == ["delete_user_noop", "search_ignored"]
+    assert not review_gate.mutation_path(candidate).exists()
+
+
+def test_a_rejected_candidate_takes_its_result_along(tmp_path, offline_llm, monkeypatch):
+    stub_check(monkeypatch, WEAK_DELETE)
+    dirs = gen_dirs(tmp_path)
+    generator_agent.generate_plans("REQ-USERS-03", std("REQ-USERS-03"), **dirs)
+    candidate = dirs["candidates_dir"] / "delete_user_confirmation.json"
+
+    review_gate.decide(candidate, "rejected", category="missing_assertion", feedback_path=dirs["feedback_path"],
+                       skill_path=dirs["skill_path"])  # fmt: skip
+
+    assert (dirs["candidates_dir"] / "rejected" / "delete_user_confirmation.mutation.json").is_file()
+    assert list(dirs["candidates_dir"].glob("*.json")) == []
+
+
+def test_skip_mutation_stages_without_a_check(tmp_path, offline_llm, monkeypatch):
+    checked = stub_check(monkeypatch, WEAK_DELETE)
+    dirs = gen_dirs(tmp_path)
+
+    staged = generator_agent.generate_plans("REQ-USERS-03", std("REQ-USERS-03"), skip_mutation=True, **dirs)
+
+    assert len(staged) == 1 and checked == []
+    candidate = dirs["candidates_dir"] / "delete_user_confirmation.json"
+    assert not review_gate.mutation_path(candidate).exists()
+    assert "Mutation check: skipped" in review_gate.preview(candidate, std_dir=PROJECT / "std")
+    record = review_gate.decide(candidate, "rejected", category="missing_assertion", feedback_path=dirs["feedback_path"],
+                                skill_path=dirs["skill_path"])  # fmt: skip
+    assert record["mutation"] is None
+
+
+def test_the_cli_has_a_skip_mutation_flag(tmp_path, offline_llm, monkeypatch, capsys):
+    checked = stub_check(monkeypatch, WEAK_DELETE)
+    args = ["--prd", str(PROJECT / "prd" / "zeropom_demo_prd.md"), "--req", "REQ-USERS-03",
+            "--std-dir", str(tmp_path / "std"), "--candidates", str(tmp_path / "c"), "--plans", str(tmp_path / "p"),
+            "--feedback", str(tmp_path / "f.jsonl"), "--skill", str(v1_skill(tmp_path))]  # fmt: skip
+
+    assert generator_agent.main([*args, "--skip-mutation"]) == 0
+    assert checked == []
+    assert generator_agent.main([*args, "--candidates", str(tmp_path / "c2")]) == 0
+    assert checked == ["test_delete_user_confirmation.py"]
+    assert "mutation check  delete_user_confirmation: weak" in capsys.readouterr().out
+
+
+def test_a_broken_check_keeps_the_candidate_unchecked(tmp_path, offline_llm, monkeypatch):
+    stub_check(monkeypatch, RuntimeError("pytest could not run the test (healthy app, exit code 4)"))
+    dirs = gen_dirs(tmp_path)
+
+    report = []
+    summary = generator_agent.run(PROJECT / "prd" / "zeropom_demo_prd.md", ["REQ-USERS-03"], std_dir=tmp_path / "std",
+                                  report=report.append, **dirs)  # fmt: skip
+
+    assert summary["staged"] == 1 and summary["failed"] == 0
+    assert any("error: pytest could not run the test" in line for line in report)
+    assert feedback(dirs) == []

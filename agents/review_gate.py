@@ -6,6 +6,9 @@
 Every decision becomes one line in feedback/feedback.jsonl: the raw material for learning
 which mistakes the generator makes. Approved and edited plans are written to plans/ and
 transpiled into generated_tests/.
+
+The preview shows the generator's mutation check (candidates/<test_id>.mutation.json) before the
+reviewer decides; the feedback record keeps it in its "mutation" field (null if it was skipped).
 """
 
 import argparse
@@ -18,6 +21,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from engine.mutation_check import format_result
 from engine.schema import plan_errors
 from engine.transpiler import transpile, transpile_file
 
@@ -28,6 +32,7 @@ STD_DIR = ROOT / "std"
 CANDIDATES_DIR = ROOT / "candidates"
 FEEDBACK_PATH = ROOT / "feedback" / "feedback.jsonl"
 SKILL_PATH = ROOT / "skills" / "generator_skill.md"
+MUTATION_SUFFIX = ".mutation.json"  # candidates/<test_id>.mutation.json: the candidate's mutation check
 
 DECISIONS = ("approved", "edited", "rejected", "auto_rejected")
 CATEGORIES = (
@@ -38,6 +43,7 @@ CATEGORIES = (
     "wrong_data",
     "missed_requirement",
     "empty_test",
+    "fails_on_healthy",
     "invalid_plan",
     "other",
 )
@@ -86,12 +92,14 @@ def record_decision(
     approved_plan: dict | None = None,
     diff: dict | None = None,
     errors: list[str] | None = None,
+    mutation: dict | None = None,
     feedback_path=FEEDBACK_PATH,
     skill_path=SKILL_PATH,
 ) -> dict:
     """Append one decision to the feedback file and return the record.
 
     A clean approval has category None; edited, rejected and auto_rejected need a category.
+    mutation: the generator's mutation check result for the candidate (None if it was skipped).
     """
     _check_category(decision, category)
     record = {
@@ -106,6 +114,7 @@ def record_decision(
         "approved_plan": approved_plan,
         "diff": diff,
         "errors": errors,
+        "mutation": mutation,
     }
     feedback_path = Path(feedback_path)
     feedback_path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,9 +126,25 @@ def record_decision(
 # --- candidates: list, preview, diff --------------------------------------------
 
 
+def is_candidate_file(path) -> bool:
+    """A staged plan, not a .mutation.json result next to it."""
+    return Path(path).suffix == ".json" and not Path(path).name.endswith(MUTATION_SUFFIX)
+
+
 def list_candidates(candidates_dir=CANDIDATES_DIR) -> list[Path]:
-    """Staged candidate files, sorted by name (candidates/rejected/ is not included)."""
-    return sorted(Path(candidates_dir).glob("*.json"))
+    """Staged candidate files, sorted by name (candidates/rejected/ and mutation results are not included)."""
+    return sorted(path for path in Path(candidates_dir).glob("*.json") if is_candidate_file(path))
+
+
+def mutation_path(candidate) -> Path:
+    candidate = Path(candidate)
+    return candidate.with_name(candidate.stem + MUTATION_SUFFIX)
+
+
+def load_mutation(candidate) -> dict | None:
+    """The mutation check result saved next to a candidate, or None if it was skipped."""
+    path = mutation_path(candidate)
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
 def load_plan_file(path) -> dict:
@@ -135,10 +160,13 @@ def preview(candidate, *, std_dir=STD_DIR) -> str:
     std_text = std_path.read_text(encoding="utf-8").strip() if std_path.is_file() else f"(no STD file at {std_path.as_posix()})"
     errors = plan_errors(plan)
     code = "\n".join(f"INVALID: {line}" for line in errors) if errors else transpile(plan).rstrip()
+    mutation = load_mutation(candidate)
+    checked = format_result(mutation) if mutation else "Mutation check: skipped (generated with --skip-mutation)"
     return (
         f"=== {candidate.stem}  [{req_id}]  {plan.get('title', '')}\n\n"
         f"--- STD for {req_id}\n{std_text}\n\n"
-        f"--- Generated test (transpiled)\n{code}\n"
+        f"--- Generated test (transpiled)\n{code}\n\n"
+        f"--- {checked}\n"
     )
 
 
@@ -216,14 +244,17 @@ def approve(candidate, plan: dict, *, plans_dir=PLANS_DIR, tests_dir=TESTS_DIR) 
         plan_path.unlink()  # never leave a plan without its test
         raise
     candidate.unlink(missing_ok=True)
+    mutation_path(candidate).unlink(missing_ok=True)  # its result lives on in the feedback record
     return plan_path, test_path
 
 
 def reject_candidate(candidate) -> Path:
-    """Move a candidate to candidates/rejected/ and return its new path."""
+    """Move a candidate (and its mutation result, if any) to candidates/rejected/; return its new path."""
     candidate = Path(candidate)
     target = candidate.parent / "rejected" / candidate.name
     target.parent.mkdir(parents=True, exist_ok=True)
+    if mutation_path(candidate).is_file():
+        mutation_path(candidate).replace(mutation_path(target))
     return candidate.replace(target)
 
 
@@ -252,6 +283,7 @@ def decide(
         "category": category,
         "note": note,
         "generated_plan": generated,
+        "mutation": load_mutation(candidate),
         "feedback_path": feedback_path,
         "skill_path": skill_path,
     }
@@ -438,8 +470,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tests", default=str(TESTS_DIR), help="generated tests (default: %(default)s)")
     parser.add_argument("--std-dir", default=str(STD_DIR), help="STD files shown in the preview (default: %(default)s)")
     parser.add_argument("--feedback", default=str(FEEDBACK_PATH), help="feedback file (default: %(default)s)")
+    parser.add_argument("--skill", default=str(SKILL_PATH), help="skill whose version is recorded (default: %(default)s)")
     options = parser.parse_args(argv)
-    dirs = {"plans_dir": options.plans, "tests_dir": options.tests, "feedback_path": options.feedback}
+    dirs = {
+        "plans_dir": options.plans, "tests_dir": options.tests,
+        "feedback_path": options.feedback, "skill_path": options.skill,
+    }  # fmt: skip
 
     try:
         if options.decisions:
