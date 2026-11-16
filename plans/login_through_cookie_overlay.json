@@ -1,0 +1,37 @@
+{
+  "test_id": "login_through_cookie_overlay",
+  "requirement_id": "REQ-AUTH-01",
+  "title": "A visitor can log in even though the cookie banner covers the page",
+  "start": "anonymous",
+  "steps": [
+    {
+      "step_id": "s1",
+      "action": "ui.expect_visible",
+      "args": {
+        "text": "We use cookies"
+      }
+    },
+    {
+      "step_id": "s2",
+      "action": "macro.login_via_ui",
+      "args": {
+        "username": "admin",
+        "password": "admin123"
+      }
+    },
+    {
+      "step_id": "s3",
+      "action": "ui.expect_visible",
+      "args": {
+        "text": "Welcome, admin"
+      }
+    },
+    {
+      "step_id": "s4",
+      "action": "ui.expect_not_visible",
+      "args": {
+        "text": "We use cookies"
+      }
+    }
+  ]
+}

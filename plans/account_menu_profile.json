@@ -1,0 +1,38 @@
+{
+  "test_id": "account_menu_profile",
+  "requirement_id": "REQ-NAV-01",
+  "title": "The Profile item of the hover-only Account menu opens the profile location",
+  "start": "logged_in",
+  "steps": [
+    {
+      "step_id": "s1",
+      "action": "ui.expect_not_visible",
+      "args": {
+        "text": "Profile",
+        "role": "link"
+      }
+    },
+    {
+      "step_id": "s2",
+      "action": "ui.hover",
+      "args": {
+        "text": "Account"
+      }
+    },
+    {
+      "step_id": "s3",
+      "action": "ui.smart_click",
+      "args": {
+        "text": "Profile",
+        "role": "link"
+      }
+    },
+    {
+      "step_id": "s4",
+      "action": "ui.expect_url",
+      "args": {
+        "url_part": "#profile"
+      }
+    }
+  ]
+}
