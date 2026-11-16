@@ -4,13 +4,22 @@
     python -m agents.review_gate --decisions file.json    # non-interactive (demos, tests)
 
 Every decision becomes one line in feedback/feedback.jsonl: the raw material for learning
-which mistakes the generator makes.
+which mistakes the generator makes. Approved and edited plans are written to plans/ and
+transpiled into generated_tests/.
 """
 
+import argparse
 import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+from engine.schema import plan_errors
+from engine.transpiler import transpile, transpile_file
 
 ROOT = Path(__file__).resolve().parent.parent
 PLANS_DIR = ROOT / "plans"
@@ -32,6 +41,18 @@ CATEGORIES = (
     "invalid_plan",
     "other",
 )
+# Words accepted in a decisions file (and what they record).
+_DECISION_WORDS = {
+    "approve": "approved", "approved": "approved",
+    "edit": "edited", "edited": "edited",
+    "reject": "rejected", "rejected": "rejected",
+}  # fmt: skip
+_TEST_ID = re.compile(r"^[a-z0-9_]+$")
+_STEP_FIELDS = ("action", "args", "save_as")
+_PLAN_FIELDS = {"test_id": None, "requirement_id": None, "title": None, "start": "logged_in"}  # field -> default
+
+
+# --- feedback -------------------------------------------------------------------
 
 
 def skill_version(skill_path=SKILL_PATH):
@@ -41,6 +62,17 @@ def skill_version(skill_path=SKILL_PATH):
     if found is None:
         raise ValueError(f"{Path(skill_path).name}: the first line must be 'skill_version: <number>'")
     return int(found[1]) if found[1].isdigit() else found[1]
+
+
+def _check_category(decision: str, category: str | None) -> None:
+    if decision not in DECISIONS:
+        raise ValueError(f"decision must be one of {', '.join(DECISIONS)}, not {decision!r}")
+    if category is not None and category not in CATEGORIES:
+        raise ValueError(f"category must be one of {', '.join(CATEGORIES)} (or None), not {category!r}")
+    if decision == "approved" and category is not None:
+        raise ValueError("a clean approval has no category; use decision 'edited' if the plan was changed")
+    if decision != "approved" and category is None:
+        raise ValueError(f"decision {decision!r} needs a category: {', '.join(CATEGORIES)}")
 
 
 def record_decision(
@@ -61,15 +93,7 @@ def record_decision(
 
     A clean approval has category None; edited, rejected and auto_rejected need a category.
     """
-    if decision not in DECISIONS:
-        raise ValueError(f"decision must be one of {', '.join(DECISIONS)}, not {decision!r}")
-    if category is not None and category not in CATEGORIES:
-        raise ValueError(f"category must be one of {', '.join(CATEGORIES)} (or None), not {category!r}")
-    if decision == "approved" and category is not None:
-        raise ValueError("a clean approval has no category; use decision 'edited' if the plan was changed")
-    if decision != "approved" and category is None:
-        raise ValueError(f"decision {decision!r} needs a category: {', '.join(CATEGORIES)}")
-
+    _check_category(decision, category)
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "test_id": test_id,
@@ -88,3 +112,350 @@ def record_decision(
     with feedback_path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     return record
+
+
+# --- candidates: list, preview, diff --------------------------------------------
+
+
+def list_candidates(candidates_dir=CANDIDATES_DIR) -> list[Path]:
+    """Staged candidate files, sorted by name (candidates/rejected/ is not included)."""
+    return sorted(Path(candidates_dir).glob("*.json"))
+
+
+def load_plan_file(path) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def preview(candidate, *, std_dir=STD_DIR) -> str:
+    """What a reviewer needs to judge a candidate: its STD, then the Python it would become."""
+    candidate = Path(candidate)
+    plan = load_plan_file(candidate)
+    req_id = plan.get("requirement_id", "?")
+    std_path = Path(std_dir) / f"{req_id}.md"
+    std_text = std_path.read_text(encoding="utf-8").strip() if std_path.is_file() else f"(no STD file at {std_path.as_posix()})"
+    errors = plan_errors(plan)
+    code = "\n".join(f"INVALID: {line}" for line in errors) if errors else transpile(plan).rstrip()
+    return (
+        f"=== {candidate.stem}  [{req_id}]  {plan.get('title', '')}\n\n"
+        f"--- STD for {req_id}\n{std_text}\n\n"
+        f"--- Generated test (transpiled)\n{code}\n"
+    )
+
+
+def step_diff(generated: dict, approved: dict) -> dict:
+    """What a reviewer changed, by step_id.
+
+    {"added": [step, ...], "removed": [step, ...],
+     "changed": [{"step_id", "changes": {"action"|"args"|"save_as": {"from", "to"}}}],
+     "meta": {"title"|"start"|...: {"from", "to"}}, "order_changed": bool}
+    """
+    old = {step["step_id"]: step for step in generated.get("steps", [])}
+    new = {step["step_id"]: step for step in approved.get("steps", [])}
+    changed = []
+    for step_id in old.keys() & new.keys():
+        fields = {
+            name: {"from": old[step_id].get(name), "to": new[step_id].get(name)}
+            for name in _STEP_FIELDS
+            if old[step_id].get(name) != new[step_id].get(name)
+        }
+        if fields:
+            changed.append({"step_id": step_id, "changes": fields})
+    meta = {
+        name: {"from": generated.get(name, default), "to": approved.get(name, default)}
+        for name, default in _PLAN_FIELDS.items()
+        if generated.get(name, default) != approved.get(name, default)
+    }
+    shared_before = [step_id for step_id in old if step_id in new]
+    shared_after = [step_id for step_id in new if step_id in old]
+    return {
+        "added": [new[step_id] for step_id in new if step_id not in old],
+        "removed": [old[step_id] for step_id in old if step_id not in new],
+        "changed": sorted(changed, key=lambda item: list(new).index(item["step_id"])),
+        "meta": meta,
+        "order_changed": shared_before != shared_after,
+    }
+
+
+def format_diff(diff: dict) -> str:
+    """One short line per difference, for the console."""
+    lines = [f"  + {step['step_id']}: {step['action']} {json.dumps(step['args'], ensure_ascii=False)}" for step in diff["added"]]
+    lines += [f"  - {step['step_id']}: {step['action']}" for step in diff["removed"]]
+    for item in diff["changed"]:
+        what = ", ".join(f"{name}: {change['from']!r} -> {change['to']!r}" for name, change in item["changes"].items())
+        lines.append(f"  ~ {item['step_id']}: {what}")
+    lines += [f"  ~ {name}: {change['from']!r} -> {change['to']!r}" for name, change in diff["meta"].items()]
+    if diff["order_changed"]:
+        lines.append("  ~ the order of the steps changed")
+    return "\n".join(lines) or "  (no differences)"
+
+
+# --- decisions ------------------------------------------------------------------
+
+
+def approve(candidate, plan: dict, *, plans_dir=PLANS_DIR, tests_dir=TESTS_DIR) -> tuple[Path, Path]:
+    """Validate, write plans/<test_id>.json, transpile it into tests_dir and remove the candidate.
+
+    Returns (plan_path, test_path). Nothing is written if the plan is invalid.
+    """
+    candidate = Path(candidate)
+    errors = plan_errors(plan)
+    if errors:
+        raise ValueError("the plan is invalid:\n" + "\n".join(f"  {line}" for line in errors))
+    test_id = plan["test_id"]
+    if test_id != candidate.stem:
+        raise ValueError(f"test_id {test_id!r} must stay {candidate.stem!r}; it names the candidate file")
+    plan_path = Path(plans_dir) / f"{test_id}.json"
+    if plan_path.exists():
+        raise ValueError(f"a plan named {test_id} already exists in {Path(plans_dir).as_posix()}/; it was not overwritten")
+
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    plan_path.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    try:
+        test_path = transpile_file(plan_path, tests_dir)
+    except Exception:
+        plan_path.unlink()  # never leave a plan without its test
+        raise
+    candidate.unlink(missing_ok=True)
+    return plan_path, test_path
+
+
+def reject_candidate(candidate) -> Path:
+    """Move a candidate to candidates/rejected/ and return its new path."""
+    candidate = Path(candidate)
+    target = candidate.parent / "rejected" / candidate.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return candidate.replace(target)
+
+
+def decide(
+    candidate,
+    decision: str,
+    *,
+    category: str | None = None,
+    note: str = "",
+    edited_plan: dict | None = None,
+    plans_dir=PLANS_DIR,
+    tests_dir=TESTS_DIR,
+    feedback_path=FEEDBACK_PATH,
+    skill_path=SKILL_PATH,
+) -> dict:
+    """Apply one human decision to a candidate (approved | edited | rejected) and record it."""
+    if decision not in ("approved", "edited", "rejected"):
+        raise ValueError(f"a reviewer decides approved, edited or rejected, not {decision!r}")
+    _check_category(decision, category)  # before touching any file
+    candidate = Path(candidate)
+    generated = load_plan_file(candidate)
+    record = {
+        "test_id": candidate.stem,
+        "requirement_id": generated.get("requirement_id", "?"),
+        "decision": decision,
+        "category": category,
+        "note": note,
+        "generated_plan": generated,
+        "feedback_path": feedback_path,
+        "skill_path": skill_path,
+    }
+    paths = ()
+    if decision == "approved":
+        paths = approve(candidate, generated, plans_dir=plans_dir, tests_dir=tests_dir)
+        record["approved_plan"] = generated
+    elif decision == "edited":
+        if edited_plan is None:
+            raise ValueError("decision 'edited' needs the edited plan")
+        diff = step_diff(generated, edited_plan)
+        if edited_plan == generated:
+            raise ValueError("the edited plan is identical to the generated one; approve it instead")
+        paths = approve(candidate, edited_plan, plans_dir=plans_dir, tests_dir=tests_dir)
+        record.update(approved_plan=edited_plan, diff=diff)
+    else:
+        reject_candidate(candidate)
+    result = record_decision(**record)
+    result["paths"] = [path.as_posix() for path in paths]
+    return result
+
+
+def _show(path: str) -> str:
+    """A path relative to the project when it lives there."""
+    try:
+        return Path(path).resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return Path(path).as_posix()
+
+
+def apply_decisions(decisions_path, *, candidates_dir=CANDIDATES_DIR, report=print, **dirs) -> dict:
+    """Apply a decisions file ([{test_id, decision, category, note, edited_plan?}, ...]) in order.
+
+    A decision that cannot be applied is reported and skipped; the others still run.
+    Returns the counts per outcome plus "failed".
+    """
+    entries = json.loads(Path(decisions_path).read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        raise ValueError("a decisions file must contain a JSON list of decisions")
+    counts = {"approved": 0, "edited": 0, "rejected": 0, "failed": 0}
+    for number, entry in enumerate(entries, start=1):
+        test_id = entry.get("test_id") if isinstance(entry, dict) else None
+        try:
+            if not isinstance(test_id, str) or not _TEST_ID.match(test_id):
+                raise ValueError(f"decision {number}: test_id must be lowercase letters, digits and underscores")
+            decision = _DECISION_WORDS.get(str(entry.get("decision")).lower())
+            if decision is None:
+                raise ValueError(f"decision {number}: decision must be one of {', '.join(sorted(_DECISION_WORDS))}")
+            candidate = Path(candidates_dir) / f"{test_id}.json"
+            if not candidate.is_file():
+                raise ValueError(f"no candidate {test_id} in {Path(candidates_dir).as_posix()}/ (already decided?)")
+            result = decide(
+                candidate, decision,
+                category=entry.get("category"), note=entry.get("note", ""), edited_plan=entry.get("edited_plan"), **dirs,
+            )  # fmt: skip
+        except (ValueError, OSError, KeyError) as exc:
+            counts["failed"] += 1
+            report(f"FAILED   {test_id or f'#{number}'}: {exc}")
+            continue
+        counts[decision] += 1
+        written = ", ".join(_show(path) for path in result["paths"])
+        if decision == "approved":
+            detail = f"-> {written}"
+        elif decision == "edited":
+            detail = f"category={result['category']}\n{format_diff(result['diff'])}\n  -> {written}"
+        else:
+            detail = f"category={result['category']}  note={result['note']!r}"
+        report(f"{decision.upper():<8} {test_id}  {detail}")
+    return counts
+
+
+# --- interactive ----------------------------------------------------------------
+
+
+def edit_in_editor(text: str, test_id: str) -> str:
+    """Let the human edit text in $EDITOR (notepad on Windows, vi elsewhere) and return the result."""
+    editor = os.environ.get("EDITOR") or ("notepad" if os.name == "nt" else "vi")
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / f"{test_id}.json"
+        path.write_text(text, encoding="utf-8", newline="\n")
+        subprocess.run(f'{editor} "{path}"', shell=True, check=False)  # the editor is the user's own choice
+        input("Save the file, close the editor, then press Enter to continue... ")
+        return path.read_text(encoding="utf-8")
+
+
+def _ask_category(input_fn, print_fn) -> str:
+    for number, name in enumerate(CATEGORIES, start=1):
+        print_fn(f"  {number}. {name}")
+    while True:
+        answer = input_fn(f"Category (1-{len(CATEGORIES)}): ").strip()
+        if answer.isdigit() and 1 <= int(answer) <= len(CATEGORIES):
+            return CATEGORIES[int(answer) - 1]
+        print_fn("  Please type one of the numbers above.")
+
+
+def _edit_until_valid(candidate: Path, input_fn, print_fn, edit_fn) -> dict | None:
+    """Open the candidate in the editor until the plan is valid. None if the reviewer cancels."""
+    text = candidate.read_text(encoding="utf-8")
+    while True:
+        text = edit_fn(text, candidate.stem)
+        try:
+            plan = json.loads(text)
+            errors = plan_errors(plan)
+        except json.JSONDecodeError as exc:
+            errors = [f"not valid JSON: {exc}"]
+        if not errors:
+            return plan
+        print_fn("The edited plan is not valid:")
+        for line in errors:
+            print_fn(f"  {line}")
+        if input_fn("[e]dit again / [c]ancel: ").strip().lower() != "e":
+            return None
+
+
+def review_interactive(
+    *, candidates_dir=CANDIDATES_DIR, std_dir=STD_DIR, input_fn=input, print_fn=print, edit_fn=edit_in_editor, **dirs
+) -> dict:
+    """Walk through the candidates one by one. Returns the counts per outcome."""
+    counts = {"approved": 0, "edited": 0, "rejected": 0, "skipped": 0, "failed": 0}
+    candidates = list_candidates(candidates_dir)
+    if not candidates:
+        print_fn(f"No candidates in {Path(candidates_dir).as_posix()}/")
+        return counts
+    for position, candidate in enumerate(candidates, start=1):
+        print_fn(f"\n[{position}/{len(candidates)}]")
+        print_fn(preview(candidate, std_dir=std_dir))
+        try:
+            outcome = _review_one(candidate, input_fn, print_fn, edit_fn, dirs)
+        except (ValueError, OSError) as exc:
+            print_fn(f"FAILED: {exc}")
+            counts["failed"] += 1
+            continue
+        if outcome == "quit":
+            break
+        counts[outcome] += 1
+    return counts
+
+
+def _review_one(candidate: Path, input_fn, print_fn, edit_fn, dirs: dict) -> str:
+    """Ask about one candidate; returns approved | edited | rejected | skipped | quit."""
+    while True:
+        try:
+            choice = input_fn("[a]pprove / [e]dit / [r]eject / [s]kip / [q]uit: ").strip().lower()
+        except EOFError:
+            return "quit"
+        if choice in ("s", "skip"):
+            return "skipped"
+        if choice in ("q", "quit"):
+            return "quit"
+        if choice in ("a", "approve"):
+            result = decide(candidate, "approved", note=input_fn("Note (optional): ").strip(), **dirs)
+            print_fn("Approved -> " + ", ".join(_show(path) for path in result["paths"]))
+            return "approved"
+        if choice in ("r", "reject"):
+            category = _ask_category(input_fn, print_fn)
+            decide(candidate, "rejected", category=category, note=input_fn("Reason: ").strip(), **dirs)
+            print_fn(f"Rejected ({category}) -> {candidate.parent.as_posix()}/rejected/")
+            return "rejected"
+        if choice in ("e", "edit"):
+            generated = load_plan_file(candidate)
+            plan = _edit_until_valid(candidate, input_fn, print_fn, edit_fn)
+            if plan is None:
+                print_fn("Edit cancelled; the candidate is unchanged.")
+                continue
+            if plan == generated:
+                print_fn("No changes were made.")
+                if input_fn("Approve it unchanged? [y/n]: ").strip().lower() == "y":
+                    decide(candidate, "approved", **dirs)
+                    return "approved"
+                continue
+            print_fn("Your changes:\n" + format_diff(step_diff(generated, plan)))
+            category = _ask_category(input_fn, print_fn)
+            result = decide(candidate, "edited", category=category, note=input_fn("Note (optional): ").strip(), edited_plan=plan, **dirs)
+            print_fn("Approved (edited) -> " + ", ".join(_show(path) for path in result["paths"]))
+            return "edited"
+        print_fn("Please type a, e, r, s or q.")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m agents.review_gate", description=__doc__.splitlines()[0])
+    parser.add_argument("--decisions", help="apply this JSON list of decisions instead of asking")
+    parser.add_argument("--candidates", default=str(CANDIDATES_DIR), help="staging folder (default: %(default)s)")
+    parser.add_argument("--plans", default=str(PLANS_DIR), help="approved plans (default: %(default)s)")
+    parser.add_argument("--tests", default=str(TESTS_DIR), help="generated tests (default: %(default)s)")
+    parser.add_argument("--std-dir", default=str(STD_DIR), help="STD files shown in the preview (default: %(default)s)")
+    parser.add_argument("--feedback", default=str(FEEDBACK_PATH), help="feedback file (default: %(default)s)")
+    options = parser.parse_args(argv)
+    dirs = {"plans_dir": options.plans, "tests_dir": options.tests, "feedback_path": options.feedback}
+
+    try:
+        if options.decisions:
+            counts = apply_decisions(options.decisions, candidates_dir=options.candidates, **dirs)
+        else:
+            counts = review_interactive(candidates_dir=options.candidates, std_dir=options.std_dir, **dirs)
+    except (ValueError, OSError) as exc:
+        print(f"ERROR {exc}")
+        return 2
+    summary = ", ".join(f"{number} {name}" for name, number in counts.items())
+    print(f"\nDone: {summary}")
+    if options.decisions and counts["failed"]:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.exit(main())

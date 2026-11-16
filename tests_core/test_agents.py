@@ -290,7 +290,7 @@ def test_the_env_file_is_git_ignored_and_anthropic_is_not_required():
 
 def work_dirs(tmp_path: Path) -> dict:
     """Every output folder of the generator, inside tmp_path."""
-    (tmp_path / "plans").mkdir(exist_ok=True)
+    (tmp_path / "plans").mkdir(parents=True, exist_ok=True)
     return {
         "plans_dir": tmp_path / "plans",
         "candidates_dir": tmp_path / "candidates",
@@ -578,3 +578,391 @@ def test_the_worst_case_prompts_fit_the_llm_budget():
     retry = generator_agent.retry_user_prompt({"p": "x" * generator_agent.MAX_PLAN_CHARS}, worst_errors)
     assert len(system) + len(retry) <= llm.MAX_INPUT_CHARS
     assert "more problem(s)" in retry
+
+
+# --- review gate ----------------------------------------------------------------
+
+from agents import review_gate  # noqa: E402  (grouped with the review gate tests on purpose)
+from engine import transpiler  # noqa: E402
+
+
+def gate_dirs(tmp_path: Path) -> dict:
+    """Output folders of the review gate (keyword arguments of approve/decide/apply_decisions)."""
+    return {
+        "plans_dir": tmp_path / "plans",
+        "tests_dir": tmp_path / "generated_tests",
+        "feedback_path": tmp_path / "feedback" / "feedback.jsonl",
+    }
+
+
+def stage(tmp_path: Path, *req_ids: str) -> Path:
+    """Run the mock generator for some requirements into tmp_path; returns the candidates folder."""
+    dirs = work_dirs(tmp_path)
+    generator_agent.run(PRD_PATH, list(req_ids), std_dir=tmp_path / "std", report=lambda line: None, **dirs)
+    return dirs["candidates_dir"]
+
+
+def load(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def fixed_delete_plan(generated: dict) -> dict:
+    """The reviewer's fix for the weak delete plan: also prove that the row is gone and the others remain."""
+    fixed = json.loads(json.dumps(generated))
+    fixed["title"] = "Deleting a user shows a confirmation and removes the row"
+    fixed["steps"] += [
+        {"step_id": "s3", "action": "ui.expect_table_row", "args": {"row_text": "Dana Mizrahi", "present": False}},
+        {"step_id": "s4", "action": "ui.expect_table_row", "args": {"row_text": "Alice Cohen"}},
+    ]
+    return fixed
+
+
+def test_step_diff_detects_added_removed_and_changed_steps():
+    generated = good_plan("p")
+    approved = json.loads(json.dumps(generated))
+    approved["steps"][1]["args"]["text"] = "Welcome, someone"  # changed args
+    approved["steps"][0]["action"] = "ui.expect_url"  # changed action...
+    approved["steps"][0]["args"] = {"url_part": "/"}  # ...and args
+    approved["steps"].append({"step_id": "s3", "action": "ui.expect_toast", "args": {"text": "hi"}})  # added
+    approved["title"] = "A new title"
+
+    diff = review_gate.step_diff(generated, approved)
+
+    assert [step["step_id"] for step in diff["added"]] == ["s3"]
+    assert diff["removed"] == []
+    assert [item["step_id"] for item in diff["changed"]] == ["s1", "s2"]
+    s1, s2 = diff["changed"]
+    assert s1["changes"]["action"] == {"from": "ui.open_page", "to": "ui.expect_url"}
+    assert s1["changes"]["args"] == {"from": {"path": "/"}, "to": {"url_part": "/"}}
+    assert "save_as" not in s1["changes"]
+    assert list(s2["changes"]) == ["args"]
+    assert diff["meta"] == {"title": {"from": "A small valid plan", "to": "A new title"}}
+    assert diff["order_changed"] is False
+
+    removed = json.loads(json.dumps(generated))
+    del removed["steps"][0]
+    diff = review_gate.step_diff(generated, removed)
+    assert [step["step_id"] for step in diff["removed"]] == ["s1"]
+    assert diff["added"] == diff["changed"] == []
+
+    saved = json.loads(json.dumps(generated))
+    saved["steps"][0]["save_as"] = "page_result"
+    assert review_gate.step_diff(generated, saved)["changed"][0]["changes"] == {"save_as": {"from": None, "to": "page_result"}}
+
+
+def test_step_diff_of_identical_plans_is_empty_and_notices_a_reorder():
+    plan = good_plan("p")
+    diff = review_gate.step_diff(plan, json.loads(json.dumps(plan)))
+    assert diff == {"added": [], "removed": [], "changed": [], "meta": {}, "order_changed": False}
+    swapped = json.loads(json.dumps(plan))
+    swapped["steps"].reverse()
+    assert review_gate.step_diff(plan, swapped)["order_changed"] is True
+    assert review_gate.format_diff(diff) == "  (no differences)"
+
+
+def test_approve_writes_plan_and_test_removes_the_candidate_and_passes_the_guard(tmp_path):
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    plan = good_plan("approved_plan")
+    candidate = candidates / "approved_plan.json"
+    candidate.write_text(json.dumps(plan), encoding="utf-8")
+    dirs = gate_dirs(tmp_path)
+
+    plan_path, test_path = review_gate.approve(candidate, plan, plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+
+    assert plan_path == tmp_path / "plans" / "approved_plan.json"
+    assert test_path == tmp_path / "generated_tests" / "test_approved_plan.py"
+    assert load(plan_path) == plan
+    assert not candidate.exists()
+    source = test_path.read_text(encoding="utf-8")
+    assert transpiler.guard_generated_source(source) == []
+    assert "def test_approved_plan(logged_in_page):" in source
+    # The generated file is exactly what the transpiler produces today: --check is clean.
+    assert transpiler.main(["--plans", str(dirs["plans_dir"]), "--out", str(dirs["tests_dir"]), "--check"]) == 0
+
+
+def test_approve_refuses_an_invalid_plan_a_renamed_plan_and_an_existing_plan(tmp_path):
+    candidates = tmp_path / "candidates"
+    candidates.mkdir()
+    dirs = gate_dirs(tmp_path)
+    candidate = candidates / "some_plan.json"
+    candidate.write_text(json.dumps(good_plan("some_plan")), encoding="utf-8")
+
+    broken = good_plan("some_plan")
+    broken["steps"][0]["action"] = "ui.nope"
+    with pytest.raises(ValueError, match="unknown action 'ui.nope'"):
+        review_gate.approve(candidate, broken, plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+    with pytest.raises(ValueError, match="must stay 'some_plan'"):
+        review_gate.approve(candidate, good_plan("renamed"), plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+    assert candidate.exists()
+    assert not dirs["plans_dir"].exists() or list(dirs["plans_dir"].glob("*.json")) == []  # nothing half-written
+
+    review_gate.approve(candidate, good_plan("some_plan"), plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+    candidate.write_text(json.dumps(good_plan("some_plan")), encoding="utf-8")
+    with pytest.raises(ValueError, match="already exists"):
+        review_gate.approve(candidate, good_plan("some_plan"), plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+
+
+def test_preview_shows_the_std_and_the_transpiled_python(tmp_path):
+    candidates = stage(tmp_path, "REQ-AUTH-02")
+    text = review_gate.preview(candidates / "login_wrong_password_shows_error.json", std_dir=tmp_path / "std")
+    assert "TC-REQ-AUTH-02-01: A wrong password is rejected" in text
+    assert "def test_login_wrong_password_shows_error(app_page):" in text
+    assert "ui_blocks.expect_visible(app_page, text='Invalid username or password')" in text
+    assert [path.stem for path in review_gate.list_candidates(candidates)] == [
+        "login_unknown_user_shows_error",
+        "login_wrong_password_shows_error",
+    ]
+    assert "no STD file" in review_gate.preview(candidates / "login_wrong_password_shows_error.json", std_dir=tmp_path / "nope")
+
+
+def test_record_decision_validates_and_appends_json_lines(tmp_path):
+    path = tmp_path / "feedback.jsonl"
+    common = {"test_id": "t", "requirement_id": "REQ-X-01", "generated_plan": good_plan("t"), "feedback_path": path}
+    first = review_gate.record_decision(decision="approved", **common)
+    second = review_gate.record_decision(decision="rejected", category="other", note="why", **common)
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line) for line in lines] == [first, second]
+    assert list(first) == [
+        "timestamp", "test_id", "requirement_id", "skill_version", "decision", "category", "note",
+        "generated_plan", "approved_plan", "diff", "errors",
+    ]  # fmt: skip
+    assert first["category"] is None
+    assert first["skill_version"] == 1
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", first["timestamp"])
+
+    with pytest.raises(ValueError, match="needs a category"):
+        review_gate.record_decision(decision="edited", **common)
+    with pytest.raises(ValueError, match="no category"):
+        review_gate.record_decision(decision="approved", category="other", **common)
+    with pytest.raises(ValueError, match="category must be one of"):
+        review_gate.record_decision(decision="rejected", category="boring", **common)
+    with pytest.raises(ValueError, match="decision must be one of"):
+        review_gate.record_decision(decision="maybe", **common)
+    assert len(path.read_text(encoding="utf-8").splitlines()) == 2  # refused decisions leave no trace
+
+
+def test_skill_version_is_read_from_the_header(tmp_path):
+    skill = tmp_path / "skill.md"
+    skill.write_text("skill_version: 7\n\n# text", encoding="utf-8")
+    assert review_gate.skill_version(skill) == 7
+    skill.write_text("# no header", encoding="utf-8")
+    with pytest.raises(ValueError, match="skill_version"):
+        review_gate.skill_version(skill)
+
+
+def test_decisions_mode_approve_edit_and_reject_make_three_correct_records(tmp_path):
+    candidates = stage(tmp_path, "REQ-AUTH-02", "REQ-USERS-03")
+    dirs = gate_dirs(tmp_path)
+    generated_delete = load(candidates / "delete_user_confirmation.json")
+    edited_delete = fixed_delete_plan(generated_delete)
+    decisions = tmp_path / "decisions.json"
+    decisions.write_text(
+        json.dumps(
+            [
+                {"test_id": "login_wrong_password_shows_error", "decision": "approve", "category": None, "note": ""},
+                {"test_id": "delete_user_confirmation", "decision": "edit", "category": "missing_assertion",
+                 "note": "Only the toast was checked", "edited_plan": edited_delete},
+                {"test_id": "login_unknown_user_shows_error", "decision": "reject", "category": "other", "note": "not needed"},
+            ]
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    lines = []
+
+    counts = review_gate.apply_decisions(decisions, candidates_dir=candidates, report=lines.append, **dirs)
+
+    assert counts == {"approved": 1, "edited": 1, "rejected": 1, "failed": 0}
+    approved_record, edited_record, rejected_record = read_feedback(dirs["feedback_path"])
+
+    assert (approved_record["test_id"], approved_record["decision"], approved_record["category"]) == (
+        "login_wrong_password_shows_error", "approved", None,
+    )  # fmt: skip
+    assert approved_record["approved_plan"] == approved_record["generated_plan"]
+    assert approved_record["diff"] is None
+
+    assert (edited_record["decision"], edited_record["category"]) == ("edited", "missing_assertion")
+    assert edited_record["note"] == "Only the toast was checked"
+    assert edited_record["generated_plan"] == generated_delete
+    assert edited_record["approved_plan"] == edited_delete
+    assert [step["step_id"] for step in edited_record["diff"]["added"]] == ["s3", "s4"]
+    assert edited_record["diff"]["meta"]["title"]["to"] == "Deleting a user shows a confirmation and removes the row"
+
+    assert (rejected_record["decision"], rejected_record["category"], rejected_record["note"]) == ("rejected", "other", "not needed")
+    assert rejected_record["approved_plan"] is None
+    assert rejected_record["diff"] is None
+
+    for record in (approved_record, edited_record, rejected_record):
+        assert record["skill_version"] == 1
+        assert record["requirement_id"] in ("REQ-AUTH-02", "REQ-USERS-03")
+        assert record["timestamp"].endswith("Z")
+        assert record["errors"] is None
+    # Files: approved + edited are in plans/ and generated_tests/, the rejected one is parked.
+    assert sorted(path.stem for path in dirs["plans_dir"].glob("*.json")) == ["delete_user_confirmation", "login_wrong_password_shows_error"]
+    assert load(dirs["plans_dir"] / "delete_user_confirmation.json") == edited_delete
+    assert (dirs["tests_dir"] / "test_delete_user_confirmation.py").is_file()
+    assert (candidates / "rejected" / "login_unknown_user_shows_error.json").is_file()
+    assert review_gate.list_candidates(candidates) == []
+    assert transpiler.main(["--plans", str(dirs["plans_dir"]), "--out", str(dirs["tests_dir"]), "--check"]) == 0
+    assert len(lines) == 3
+
+
+def test_decisions_mode_reports_bad_decisions_and_carries_on(tmp_path, capsys):
+    candidates = stage(tmp_path, "REQ-AUTH-02")
+    dirs = gate_dirs(tmp_path)
+    decisions = tmp_path / "decisions.json"
+    decisions.write_text(
+        json.dumps(
+            [
+                {"test_id": "no_such_candidate", "decision": "approve"},
+                {"test_id": "../escape", "decision": "approve"},
+                {"test_id": "login_wrong_password_shows_error", "decision": "edit", "category": "other"},  # no edited_plan
+                {"test_id": "login_wrong_password_shows_error", "decision": "reject"},  # no category
+                {"test_id": "login_wrong_password_shows_error", "decision": "shrug"},
+                {"test_id": "login_unknown_user_shows_error", "decision": "approve"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    exit_code = review_gate.main(
+        ["--decisions", str(decisions), "--candidates", str(candidates), "--plans", str(dirs["plans_dir"]),
+         "--tests", str(dirs["tests_dir"]), "--feedback", str(dirs["feedback_path"])]
+    )  # fmt: skip
+    out = capsys.readouterr().out
+
+    assert exit_code == 1
+    assert "no candidate no_such_candidate" in out
+    assert "test_id must be lowercase" in out
+    assert "needs the edited plan" in out
+    assert "needs a category" in out
+    assert "decision must be one of" in out
+    assert "Done: 1 approved, 0 edited, 0 rejected, 5 failed" in out
+    # The failed decisions touched nothing; the one good decision went through.
+    assert (candidates / "login_wrong_password_shows_error.json").exists()
+    assert [record["test_id"] for record in read_feedback(dirs["feedback_path"])] == ["login_unknown_user_shows_error"]
+
+
+def test_an_edit_that_changes_nothing_or_is_invalid_is_refused(tmp_path):
+    candidates = stage(tmp_path, "REQ-AUTH-02")
+    dirs = gate_dirs(tmp_path)
+    candidate = candidates / "login_wrong_password_shows_error.json"
+    generated = load(candidate)
+    with pytest.raises(ValueError, match="identical"):
+        review_gate.decide(candidate, "edited", category="other", edited_plan=generated, **dirs)
+    broken = json.loads(json.dumps(generated))
+    broken["steps"][0]["args"]["label"] = "//input[@id='username']"
+    with pytest.raises(ValueError, match="looks like an XPath"):
+        review_gate.decide(candidate, "edited", category="wrong_locator", edited_plan=broken, **dirs)
+    assert candidate.exists()
+    assert read_feedback(dirs["feedback_path"]) == []
+
+
+def scripted(answers: list[str], asked: list[str] | None = None):
+    """An input() stand-in that returns the answers in order and raises EOFError when they run out."""
+    remaining = list(answers)
+
+    def input_fn(prompt=""):
+        if asked is not None:
+            asked.append(prompt)
+        if not remaining:
+            raise EOFError
+        return remaining.pop(0)
+
+    return input_fn
+
+
+def test_interactive_review_approve_edit_reject_skip(tmp_path):
+    candidates = stage(tmp_path, "REQ-AUTH-02", "REQ-USERS-03")  # three candidates, sorted by name:
+    # delete_user_confirmation, login_unknown_user_shows_error, login_wrong_password_shows_error
+    dirs = gate_dirs(tmp_path)
+    shown = []
+
+    def editor(text, test_id):  # the "human" fixes the weak plan
+        assert test_id == "delete_user_confirmation"
+        return json.dumps(fixed_delete_plan(json.loads(text)))
+
+    counts = review_gate.review_interactive(
+        candidates_dir=candidates, std_dir=tmp_path / "std", print_fn=shown.append, edit_fn=editor,
+        input_fn=scripted(["e", "2", "added the row check", "r", "5", "duplicate", "s"]), **dirs,
+    )  # fmt: skip
+
+    assert counts == {"approved": 0, "edited": 1, "rejected": 1, "skipped": 1, "failed": 0}
+    edited, rejected = read_feedback(dirs["feedback_path"])
+    assert (edited["decision"], edited["category"], edited["note"]) == ("edited", "missing_assertion", "added the row check")
+    assert (rejected["decision"], rejected["category"], rejected["note"]) == ("rejected", "wrong_data", "duplicate")
+    assert [path.stem for path in review_gate.list_candidates(candidates)] == ["login_wrong_password_shows_error"]
+    text = "\n".join(shown)
+    assert "TC-REQ-USERS-03-01" in text  # the preview showed the STD
+    assert "+ s3: ui.expect_table_row" in text  # and the reviewer saw their own diff
+
+
+def test_interactive_review_approves_and_quits(tmp_path):
+    candidates = stage(tmp_path, "REQ-AUTH-02")
+    dirs = gate_dirs(tmp_path)
+    counts = review_gate.review_interactive(
+        candidates_dir=candidates, std_dir=tmp_path / "std", print_fn=lambda line: None,
+        input_fn=scripted(["x", "a", "looks right", "q"]), **dirs,
+    )  # fmt: skip
+    assert counts["approved"] == 1
+    (record,) = read_feedback(dirs["feedback_path"])
+    assert (record["decision"], record["category"], record["note"]) == ("approved", None, "looks right")
+    assert len(review_gate.list_candidates(candidates)) == 1  # quit left the second one alone
+
+
+def test_interactive_edit_with_errors_can_be_fixed_or_cancelled(tmp_path):
+    candidates = stage(tmp_path, "REQ-USERS-03")
+    dirs = gate_dirs(tmp_path)
+    candidate = candidates / "delete_user_confirmation.json"
+    generated = load(candidate)
+    shown, drafts = [], []
+
+    def editor(text, test_id):
+        drafts.append(text)
+        if len(drafts) == 1:
+            return "{ this is not json"
+        if len(drafts) == 2:
+            bad = json.loads(json.dumps(generated))
+            bad["steps"][0]["args"]["row_text"] = "//tr[1]"
+            return json.dumps(bad)
+        return json.dumps(fixed_delete_plan(generated))
+
+    counts = review_gate.review_interactive(
+        candidates_dir=candidates, std_dir=tmp_path / "std", print_fn=shown.append, edit_fn=editor,
+        input_fn=scripted(["e", "e", "e", "1", "", ]), **dirs,
+    )  # fmt: skip
+    assert counts["edited"] == 1
+    text = "\n".join(shown)
+    assert "not valid JSON" in text
+    assert "looks like an XPath" in text
+
+    # Cancelling leaves the candidate and the feedback untouched.
+    candidates = stage(tmp_path / "again", "REQ-USERS-03")
+    counts = review_gate.review_interactive(
+        candidates_dir=candidates, std_dir=tmp_path / "again" / "std", print_fn=lambda line: None,
+        edit_fn=lambda text, test_id: "not json", input_fn=scripted(["e", "c", "s"]),
+        **gate_dirs(tmp_path / "again"),
+    )  # fmt: skip
+    assert counts["skipped"] == 1
+    assert len(review_gate.list_candidates(candidates)) == 1
+
+
+def test_interactive_edit_without_changes_offers_a_plain_approval(tmp_path):
+    candidates = stage(tmp_path, "REQ-USERS-03")
+    dirs = gate_dirs(tmp_path)
+    counts = review_gate.review_interactive(
+        candidates_dir=candidates, std_dir=tmp_path / "std", print_fn=lambda line: None,
+        edit_fn=lambda text, test_id: text, input_fn=scripted(["e", "y"]), **dirs,
+    )  # fmt: skip
+    assert counts["approved"] == 1
+    (record,) = read_feedback(dirs["feedback_path"])
+    assert (record["decision"], record["category"], record["diff"]) == ("approved", None, None)
+
+
+def test_the_review_gate_with_no_candidates_says_so(tmp_path):
+    shown = []
+    counts = review_gate.review_interactive(
+        candidates_dir=tmp_path / "none", print_fn=shown.append, input_fn=scripted([]), **gate_dirs(tmp_path)
+    )
+    assert counts["approved"] == 0
+    assert "No candidates" in shown[0]
