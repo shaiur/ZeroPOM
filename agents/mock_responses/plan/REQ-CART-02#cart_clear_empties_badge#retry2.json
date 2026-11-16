@@ -1,0 +1,34 @@
+{
+  "test_id": "cart_clear_empties_badge",
+  "requirement_id": "REQ-CART-02",
+  "title": "Emptying the cart resets the counter to zero",
+  "start": "logged_in",
+  "steps": [
+    {
+      "step_id": "s1",
+      "action": "macro.add_product_to_cart",
+      "args": {
+        "product_name": "Wireless Mouse"
+      }
+    },
+    {
+      "step_id": "s2",
+      "action": "macro.clear_cart",
+      "args": {}
+    },
+    {
+      "step_id": "s3",
+      "action": "ui.open_page",
+      "args": {
+        "path": "/"
+      }
+    },
+    {
+      "step_id": "s4",
+      "action": "ui.expect_visible",
+      "args": {
+        "text": "Cart (0)"
+      }
+    }
+  ]
+}

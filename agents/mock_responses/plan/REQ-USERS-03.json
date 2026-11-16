@@ -1,0 +1,25 @@
+[
+  {
+    "test_id": "delete_user_confirmation",
+    "requirement_id": "REQ-USERS-03",
+    "title": "Deleting a user shows a confirmation",
+    "start": "logged_in",
+    "steps": [
+      {
+        "step_id": "s1",
+        "action": "ui.click_in_table_row",
+        "args": {
+          "row_text": "Dana Mizrahi",
+          "button_text": "Delete"
+        }
+      },
+      {
+        "step_id": "s2",
+        "action": "ui.expect_toast",
+        "args": {
+          "text": "User deleted"
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,48 @@
+[
+  {
+    "test_id": "cart_two_products_total",
+    "requirement_id": "REQ-CART-01",
+    "title": "Two different products are counted and the total adds up",
+    "start": "logged_in",
+    "steps": [
+      {
+        "step_id": "s1",
+        "action": "macro.add_product_to_cart",
+        "args": {
+          "product_name": "Wireless Mouse"
+        }
+      },
+      {
+        "step_id": "s2",
+        "action": "macro.add_product_to_cart",
+        "args": {
+          "product_name": "USB-C Hub"
+        }
+      },
+      {
+        "step_id": "s3",
+        "action": "ui.expect_visible",
+        "args": {
+          "text": "Cart (2)"
+        }
+      },
+      {
+        "step_id": "s4",
+        "action": "api.get_cart",
+        "args": {},
+        "save_as": "cart"
+      },
+      {
+        "step_id": "s5",
+        "action": "check.field_equals",
+        "args": {
+          "obj": {
+            "var": "cart"
+          },
+          "field": "total",
+          "expected": 64.0
+        }
+      }
+    ]
+  }
+]

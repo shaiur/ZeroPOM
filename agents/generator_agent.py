@@ -8,14 +8,53 @@ names and MAX_EXISTING_IDS_CHARS characters, a plan sent back for a retry at mos
 and its error lines at most MAX_ERROR_CHARS. llm.complete() adds the overall 16,000 character cap.
 """
 
+import argparse
+import json
 import re
+import sys
 from pathlib import Path
 
+from agents import llm
+from agents.review_gate import CANDIDATES_DIR, FEEDBACK_PATH, PLANS_DIR, SKILL_PATH, STD_DIR, record_decision
+from engine.catalog import catalog_text
+from engine.schema import plan_errors
+
 MAX_REQUIREMENT_CHARS = 4_000
+MAX_STD_CHARS = 4_000
+MAX_EXISTING_IDS = 200
+MAX_EXISTING_IDS_CHARS = 2_000
+MAX_PLAN_CHARS = 4_500  # compact JSON of one plan sent back to the LLM
+MAX_ERROR_CHARS = 1_500
+MAX_RETRIES = 2
+MAX_PLANS_PER_REQUIREMENT = 8  # a runaway answer must not start dozens of retry calls
+
+STD_SYSTEM = """You are a QA engineer writing a Software Test Document (STD) for ONE product requirement.
+Turn its acceptance criteria into concrete test cases. Output only Markdown, in this format:
+
+## TC-<REQ-ID>-NN: <short title>
+**Preconditions:** where the test starts (signed in or not) and the data it needs.
+**Steps:**
+1. <what the user does, using the visible names of buttons and fields>
+**Expected results:**
+- <what the user sees afterwards>
+
+Rules: number the test cases 01, 02, ...; at most 4 test cases; use concrete test data;
+every test case ends with a checkable expected result; do not invent features the requirement
+does not mention."""
+
+PLAN_FORMAT = """## Output format
+Return ONLY a JSON array of plans (no code fences, no commentary), one plan per STD test case:
+[{"test_id": "snake_case_name", "requirement_id": "<the requirement id>", "title": "...",
+  "start": "logged_in" or "anonymous",
+  "steps": [{"step_id": "s1", "action": "<catalog action>", "args": {"<argument>": <value>}, "save_as": "<optional name>"}]}]
+An argument value is a string, number, boolean, null, or {"var": "<name>"} (a value saved by an earlier step)."""
 
 _REQ_HEADING = re.compile(r"^### (REQ-[A-Z0-9-]+): (.+?)\s*$")
 _ANY_REQ_HEADING = re.compile(r"^### REQ")
 _ANY_HEADING = re.compile(r"^#{1,3} ")
+
+
+# --- PRD ------------------------------------------------------------------------
 
 
 def split_prd(text: str) -> list[dict]:
@@ -56,3 +95,290 @@ def split_prd(text: str) -> list[dict]:
 def read_prd(path) -> list[dict]:
     """split_prd on a PRD file."""
     return split_prd(Path(path).read_text(encoding="utf-8"))
+
+
+# --- STD (LLM call 1) -----------------------------------------------------------
+
+
+def _strip_fences(text: str) -> str:
+    """The content of the first ``` fenced block if there is one, else the text itself."""
+    fenced = re.search(r"```[A-Za-z]*[ \t]*\n(.*?)```", text, flags=re.DOTALL)
+    return (fenced[1] if fenced else text).strip()
+
+
+def generate_std(requirement: dict, *, std_dir=STD_DIR) -> str:
+    """LLM call 1: requirement chunk -> STD Markdown, saved to <std_dir>/<REQ-ID>.md."""
+    req_id = requirement["id"]
+    if len(requirement["text"]) > MAX_REQUIREMENT_CHARS:
+        raise ValueError(f"{req_id} is {len(requirement['text'])} characters; the limit is {MAX_REQUIREMENT_CHARS}")
+    answer = llm.complete(STD_SYSTEM, requirement["text"], purpose="std", key=req_id)
+    std_text = _strip_fences(answer) if "```" in answer else answer.strip()
+    if len(std_text) > MAX_STD_CHARS:
+        raise ValueError(f"the STD for {req_id} is {len(std_text)} characters; the limit is {MAX_STD_CHARS}")
+    if not re.search(rf"^## TC-{re.escape(req_id)}-\d{{2}}: \S", std_text, flags=re.MULTILINE):
+        raise ValueError(f"the STD for {req_id} has no test case heading like '## TC-{req_id}-01: <title>'")
+    std_dir = Path(std_dir)
+    std_dir.mkdir(parents=True, exist_ok=True)
+    (std_dir / f"{req_id}.md").write_text(std_text + "\n", encoding="utf-8", newline="\n")
+    return std_text
+
+
+# --- plans (LLM call 2) ---------------------------------------------------------
+
+
+def parse_json_output(text: str):
+    """Decode an LLM answer as JSON (code fences allowed); raises ValueError if it is not JSON."""
+    try:
+        return json.loads(_strip_fences(text))
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"the LLM answer is not valid JSON ({exc.msg}, line {exc.lineno}); expected a JSON array of plans"
+        ) from None
+
+
+def existing_test_ids(plans_dir=PLANS_DIR, candidates_dir=CANDIDATES_DIR) -> set[str]:
+    """Test ids that are taken: approved plans and staged candidates."""
+    return {path.stem for folder in (plans_dir, candidates_dir) for path in Path(folder).glob("*.json")}
+
+
+def capped_id_list(ids) -> str:
+    """The ids for the prompt: sorted, at most MAX_EXISTING_IDS names and MAX_EXISTING_IDS_CHARS characters."""
+    names: list[str] = []
+    size = 0
+    for name in sorted(ids)[:MAX_EXISTING_IDS]:
+        size += len(name) + 2
+        if size > MAX_EXISTING_IDS_CHARS:
+            break
+        names.append(name)
+    return ", ".join(names) or "(none)"
+
+
+def plan_system_prompt(skill_path=SKILL_PATH) -> str:
+    """Skill + action catalog + output format: the system prompt of every plan call."""
+    skill = Path(skill_path).read_text(encoding="utf-8").strip()
+    return f"{skill}\n\n## Action catalog\n{catalog_text()}\n\n{PLAN_FORMAT}"
+
+
+def plan_user_prompt(requirement_id: str, std_text: str, taken_ids) -> str:
+    return (
+        f"Requirement: {requirement_id}\n\n## STD\n{std_text}\n\n"
+        f"## Existing test ids (do not reuse any of them)\n{capped_id_list(taken_ids)}"
+    )
+
+
+def _compact(plan) -> str:
+    return json.dumps(plan, ensure_ascii=False, separators=(",", ":"))
+
+
+def retry_user_prompt(plan, errors: list[str]) -> str:
+    """Only the failing plan and its error lines (capped)."""
+    lines, size = [], 0
+    for index, line in enumerate(errors):
+        size += len(line) + 3
+        if size > MAX_ERROR_CHARS:
+            lines.append(f"... and {len(errors) - index} more problem(s)")
+            break
+        lines.append(line)
+    listed = "\n".join(f"- {line}" for line in lines)
+    return (
+        "This test plan failed validation. Return the corrected plan as ONE JSON object (not an array), "
+        "without code fences or commentary. Change only what the problems require.\n\n"
+        f"Problems:\n{listed}\n\nPlan:\n{_compact(plan)}"
+    )
+
+
+def plan_problems(plan, requirement_id: str, taken_ids) -> list[str]:
+    """Why a plan cannot be staged ([] if it can): schema errors, wrong requirement, id collision."""
+    if not isinstance(plan, dict):
+        return ["plan: must be one JSON object with test_id, requirement_id, title, start and steps"]
+    problems = plan_errors(plan)
+    found = plan.get("requirement_id")
+    if isinstance(found, str) and found != requirement_id and not any(line.startswith("requirement_id") for line in problems):
+        problems.append(f"requirement_id: {found!r} is not this requirement; use {requirement_id!r}")
+    test_id = plan.get("test_id")
+    if isinstance(test_id, str) and test_id in taken_ids:
+        problems.append(f"test_id: {test_id!r} is already used by an existing plan or candidate; choose a different test_id")
+    return problems
+
+
+def _safe_key_part(plan) -> str:
+    """The plan's test_id as a mock-file-safe string."""
+    test_id = plan.get("test_id") if isinstance(plan, dict) else None
+    return re.sub(r"[^a-z0-9_]", "_", str(test_id).lower())[:60] or "plan"
+
+
+def _settle_plan(plan, requirement_id, system, taken_ids, retries_used: list[int]):
+    """Retry a plan until it can be staged. Returns (plan, errors); errors == [] means it can."""
+    key_part = _safe_key_part(plan)  # the first attempt's id names every retry, so mock files stay predictable
+    errors = plan_problems(plan, requirement_id, taken_ids)
+    attempt = 0
+    while errors and attempt < MAX_RETRIES:
+        if len(_compact(plan)) > MAX_PLAN_CHARS:
+            return plan, [*errors, f"plan: is larger than {MAX_PLAN_CHARS} characters; write smaller test cases"]
+        attempt += 1
+        retries_used[0] += 1
+        answer = llm.complete(
+            system, retry_user_prompt(plan, errors), purpose="plan", key=f"{requirement_id}#{key_part}#retry{attempt}"
+        )
+        try:
+            fixed = parse_json_output(answer)
+        except ValueError as exc:
+            errors = [*errors, f"retry {attempt}: {exc}"]  # the plan is unchanged, so its problems still stand
+            continue
+        if isinstance(fixed, list) and len(fixed) == 1:
+            fixed = fixed[0]
+        plan, errors = fixed, plan_problems(fixed, requirement_id, taken_ids)
+    return plan, errors
+
+
+def _generate_plans(requirement_id, std_text, *, plans_dir, candidates_dir, feedback_path, skill_path) -> dict:
+    """The work of generate_plans, with counts: {"staged": [...], "rejected": [...], "retries": n}."""
+    system = plan_system_prompt(skill_path)
+    answer = llm.complete(
+        system,
+        plan_user_prompt(requirement_id, std_text, existing_test_ids(plans_dir, candidates_dir)),
+        purpose="plan",
+        key=requirement_id,
+    )
+    plans = parse_json_output(answer)
+    if isinstance(plans, dict):
+        plans = [plans]
+    if not isinstance(plans, list):
+        raise ValueError("the LLM answer must be a JSON array of plans")
+    if len(plans) > MAX_PLANS_PER_REQUIREMENT:
+        raise ValueError(f"the LLM returned {len(plans)} plans for {requirement_id}; the limit is {MAX_PLANS_PER_REQUIREMENT}")
+
+    result = {"staged": [], "rejected": [], "retries": 0}
+    retries_used = [0]
+    for first_attempt in plans:
+        taken = existing_test_ids(plans_dir, candidates_dir)  # includes plans staged a moment ago
+        plan, errors = _settle_plan(first_attempt, requirement_id, system, taken, retries_used)
+        if errors:
+            shown = plan if len(_compact(plan)) <= MAX_PLAN_CHARS else {"truncated_json": _compact(plan)[:MAX_PLAN_CHARS]}
+            test_id = plan.get("test_id") if isinstance(plan, dict) else None
+            test_id = str(test_id) if test_id else "unknown"
+            record_decision(
+                test_id=test_id,
+                requirement_id=requirement_id,
+                decision="auto_rejected",
+                category="invalid_plan",
+                note=f"still invalid after {MAX_RETRIES} retries",
+                generated_plan=shown,
+                errors=errors,
+                feedback_path=feedback_path,
+                skill_path=skill_path,
+            )
+            result["rejected"].append({"test_id": test_id, "errors": errors})
+            continue
+        candidates = Path(candidates_dir)
+        candidates.mkdir(parents=True, exist_ok=True)
+        (candidates / f"{plan['test_id']}.json").write_text(
+            json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n"
+        )
+        result["staged"].append(plan)
+    result["retries"] = retries_used[0]
+    return result
+
+
+def generate_plans(
+    requirement_id: str,
+    std_text: str,
+    *,
+    plans_dir=PLANS_DIR,
+    candidates_dir=CANDIDATES_DIR,
+    feedback_path=FEEDBACK_PATH,
+    skill_path=SKILL_PATH,
+) -> list[dict]:
+    """LLM call 2: STD -> validated plans, staged in <candidates_dir>/<test_id>.json; returns them.
+
+    A plan that is invalid, or whose test_id is taken, is sent back to the LLM at most MAX_RETRIES
+    times. A plan that is still wrong is not staged: it is logged as an auto_rejected feedback record.
+    """
+    outcome = _generate_plans(
+        requirement_id, std_text,
+        plans_dir=plans_dir, candidates_dir=candidates_dir, feedback_path=feedback_path, skill_path=skill_path,
+    )  # fmt: skip
+    return outcome["staged"]
+
+
+# --- CLI ------------------------------------------------------------------------
+
+
+def run(
+    prd_path,
+    req_ids=None,
+    *,
+    std_dir=STD_DIR,
+    plans_dir=PLANS_DIR,
+    candidates_dir=CANDIDATES_DIR,
+    feedback_path=FEEDBACK_PATH,
+    skill_path=SKILL_PATH,
+    report=print,
+) -> dict:
+    """PRD -> STD files + staged candidates for every (or the chosen) requirement; returns the counts."""
+    requirements = read_prd(prd_path)
+    if req_ids:
+        known = {r["id"] for r in requirements}
+        unknown = [r for r in req_ids if r not in known]
+        if unknown:
+            raise ValueError(f"unknown requirement(s) {', '.join(unknown)}; the PRD has: {', '.join(sorted(known))}")
+        requirements = [r for r in requirements if r["id"] in req_ids]
+
+    summary = {"requirements": 0, "std_written": 0, "staged": 0, "auto_rejected": 0, "retries": 0, "failed": 0}
+    for requirement in requirements:
+        req_id = requirement["id"]
+        summary["requirements"] += 1
+        try:
+            std_text = generate_std(requirement, std_dir=std_dir)
+            summary["std_written"] += 1
+            outcome = _generate_plans(
+                req_id, std_text,
+                plans_dir=plans_dir, candidates_dir=candidates_dir, feedback_path=feedback_path, skill_path=skill_path,
+            )  # fmt: skip
+        except (ValueError, OSError, RuntimeError) as exc:
+            summary["failed"] += 1
+            report(f"FAILED  {req_id}: {exc}")
+            continue
+        summary["staged"] += len(outcome["staged"])
+        summary["auto_rejected"] += len(outcome["rejected"])
+        summary["retries"] += outcome["retries"]
+        report(
+            f"{req_id:<13} staged {len(outcome['staged'])}  auto-rejected {len(outcome['rejected'])}  "
+            f"retries {outcome['retries']}"
+        )
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m agents.generator_agent", description=__doc__.splitlines()[0])
+    parser.add_argument("--prd", required=True, help="the product requirements document (Markdown)")
+    parser.add_argument("--req", action="append", metavar="REQ-ID", help="only this requirement (repeatable)")
+    parser.add_argument("--std-dir", default=str(STD_DIR), help="where STD files go (default: %(default)s)")
+    parser.add_argument("--candidates", default=str(CANDIDATES_DIR), help="staging folder (default: %(default)s)")
+    parser.add_argument("--plans", default=str(PLANS_DIR), help="approved plans, to avoid id collisions (default: %(default)s)")
+    parser.add_argument("--feedback", default=str(FEEDBACK_PATH), help="feedback file (default: %(default)s)")
+    options = parser.parse_args(argv)
+
+    try:
+        summary = run(
+            options.prd, options.req,
+            std_dir=options.std_dir, plans_dir=options.plans,
+            candidates_dir=options.candidates, feedback_path=options.feedback,
+        )  # fmt: skip
+    except (ValueError, OSError) as exc:
+        print(f"ERROR {exc}")
+        return 2
+    print()
+    print(f"Requirements processed: {summary['requirements']}")
+    print(f"STD files written:      {summary['std_written']}")
+    print(f"Candidates staged:      {summary['staged']}")
+    print(f"Auto-rejected:          {summary['auto_rejected']}  (retries used: {summary['retries']})")
+    if summary["failed"]:
+        print(f"Failed requirements:    {summary['failed']}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.exit(main())

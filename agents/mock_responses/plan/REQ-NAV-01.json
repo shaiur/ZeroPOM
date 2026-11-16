@@ -1,0 +1,77 @@
+[
+  {
+    "test_id": "account_menu_settings_link",
+    "requirement_id": "REQ-NAV-01",
+    "title": "Settings in the hover-only Account menu changes the address",
+    "start": "logged_in",
+    "steps": [
+      {
+        "step_id": "s1",
+        "action": "ui.expect_not_visible",
+        "args": {
+          "text": "Settings",
+          "role": "link"
+        }
+      },
+      {
+        "step_id": "s2",
+        "action": "ui.hover",
+        "args": {
+          "text": "Account"
+        }
+      },
+      {
+        "step_id": "s3",
+        "action": "ui.smart_click",
+        "args": {
+          "text": "//a[text()='Settings']",
+          "role": "link"
+        }
+      },
+      {
+        "step_id": "s4",
+        "action": "ui.expect_url",
+        "args": {
+          "url_part": "#settings"
+        }
+      }
+    ]
+  },
+  {
+    "test_id": "account_menu_logout_shows_login_form",
+    "requirement_id": "REQ-NAV-01",
+    "title": "Log out in the Account menu shows the login form again",
+    "start": "logged_in",
+    "steps": [
+      {
+        "step_id": "s1",
+        "action": "ui.hover",
+        "args": {
+          "text": "Account"
+        }
+      },
+      {
+        "step_id": "s2",
+        "action": "ui.smart_click",
+        "args": {
+          "text": "Log out"
+        }
+      },
+      {
+        "step_id": "s3",
+        "action": "ui.expect_not_visible",
+        "args": {
+          "text": "Welcome, admin"
+        }
+      },
+      {
+        "step_id": "s4",
+        "action": "ui.expect_visible",
+        "args": {
+          "text": "Username",
+          "role": "textbox"
+        }
+      }
+    ]
+  }
+]
