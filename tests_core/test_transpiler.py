@@ -69,12 +69,10 @@ def test_api_user_visible_in_table(logged_in_page, api):
 CHECK_ONLY = plan(step("s1", "check.equal", actual=1, expected=1))
 
 
-def test_function(source: str) -> ast.FunctionDef:
+def only_function(source: str) -> ast.FunctionDef:
     """The single test function of a generated module."""
     return next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef))
 
-
-test_function.__test__ = False  # a helper, not a test
 
 
 # --- 1. Golden output ------------------------------------------------------------
@@ -184,7 +182,7 @@ def test_nasty_values_stay_inside_string_literals():
 
     compile(source, "test_injection.py", "exec")
     assert guard_generated_source(source) == []
-    body = test_function(source).body
+    body = only_function(source).body
     assert len(body) == len(steps)
     emitted = [ast.literal_eval(node.value.keywords[-1].value) for node in body[: len(NASTY_VALUES)]]
     assert emitted == NASTY_VALUES  # every value round-trips unchanged
@@ -198,7 +196,7 @@ def test_nasty_title_cannot_add_statements(title):
     module = ast.parse(source)
     assert [type(node) for node in module.body] == [ast.Import, ast.Import, ast.ImportFrom, ast.FunctionDef]
     assert guard_generated_source(source) == []
-    title_decorator = test_function(source).decorator_list[-1]
+    title_decorator = only_function(source).decorator_list[-1]
     assert ast.literal_eval(title_decorator.args[0]) == title
     # The title never appears as raw text: every line of the header is one of the three fixed comments.
     assert [line for line in source.splitlines() if line.startswith("#")] == GOLDEN_SOURCE.splitlines()[:3]
