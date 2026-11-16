@@ -125,6 +125,16 @@ def test_llm_input_cap_allows_exactly_the_limit(tmp_path, monkeypatch):
     assert llm.complete("s" * 10_000, "u" * 6_000, purpose="plan", key="REQ-X-01") == "[]"
 
 
+def test_a_versioned_mock_key_falls_back_to_the_unversioned_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm, "MOCK_DIR", tmp_path)
+    write_mock(tmp_path, "plan", "REQ-X-01", "[1]")
+    write_mock(tmp_path, "plan", "REQ-X-01@v2", "[2]")
+    assert llm.complete("s", "u", purpose="plan", key="REQ-X-01@v2") == "[2]"
+    assert llm.complete("s", "u", purpose="plan", key="REQ-X-01@v3") == "[1]"
+    with pytest.raises(FileNotFoundError, match="REQ-Y-01@v2.md or .*REQ-Y-01.json"):
+        llm.complete("s", "u", purpose="plan", key="REQ-Y-01@v2")
+
+
 def test_skill_file_is_within_its_budget():
     text = SKILL_PATH.read_text(encoding="utf-8")
     assert text.splitlines()[0] == "skill_version: 1"
@@ -305,13 +315,24 @@ def test_the_env_file_is_git_ignored_and_anthropic_is_not_required():
 # --- generator ------------------------------------------------------------------
 
 
+def v1_skill(folder: Path) -> Path:
+    """The current skill text under a 'skill_version: 1' header: these tests replay the v1 mock answers."""
+    path = folder / "skill_v1.md"
+    if not path.exists():
+        lines = SKILL_PATH.read_text(encoding="utf-8").splitlines()
+        folder.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(["skill_version: 1", *lines[1:]]) + "\n", encoding="utf-8")
+    return path
+
+
 def work_dirs(tmp_path: Path) -> dict:
-    """Every output folder of the generator, inside tmp_path."""
+    """Every output folder of the generator, inside tmp_path, and a v1 skill."""
     (tmp_path / "plans").mkdir(parents=True, exist_ok=True)
     return {
         "plans_dir": tmp_path / "plans",
         "candidates_dir": tmp_path / "candidates",
         "feedback_path": tmp_path / "feedback" / "feedback.jsonl",
+        "skill_path": v1_skill(tmp_path),
     }
 
 
@@ -444,7 +465,7 @@ def test_retry_story_one_invalid_answer_is_fixed_with_exactly_one_retry(tmp_path
     staged = generator_agent.generate_plans("REQ-NAV-01", real_std("REQ-NAV-01"), **dirs)
 
     assert [plan["test_id"] for plan in staged] == ["account_menu_settings_link", "account_menu_logout_shows_login_form"]
-    assert [call["key"] for call in calls] == ["REQ-NAV-01", "REQ-NAV-01#account_menu_settings_link#retry1"]
+    assert [call["key"] for call in calls] == ["REQ-NAV-01@v1", "REQ-NAV-01#account_menu_settings_link#retry1@v1"]
     fixed = next(plan for plan in staged if plan["test_id"] == "account_menu_settings_link")
     assert all("//" not in str(step["args"]) for step in fixed["steps"])
     assert read_feedback(dirs["feedback_path"]) == []  # a fixed plan is not a rejection
@@ -488,9 +509,9 @@ def test_auto_rejection_after_two_failed_retries(tmp_path, monkeypatch):
     assert staged == []
     assert not dirs["candidates_dir"].exists() or list(dirs["candidates_dir"].glob("*.json")) == []
     assert [call["key"] for call in calls] == [
-        "REQ-CART-02",
-        "REQ-CART-02#cart_clear_empties_badge#retry1",
-        "REQ-CART-02#cart_clear_empties_badge#retry2",
+        "REQ-CART-02@v1",
+        "REQ-CART-02#cart_clear_empties_badge#retry1@v1",
+        "REQ-CART-02#cart_clear_empties_badge#retry2@v1",
     ]  # two retries, never a third
     (record,) = read_feedback(dirs["feedback_path"])
     assert record["decision"] == "auto_rejected"
@@ -528,7 +549,7 @@ def test_a_taken_test_id_triggers_a_retry(tmp_path, monkeypatch):
     staged = generator_agent.generate_plans("REQ-X-01", "## TC-REQ-X-01-01: t", **dirs)
 
     assert [plan["test_id"] for plan in staged] == ["fresh_id"]
-    assert [call["key"] for call in calls] == ["REQ-X-01", "REQ-X-01#taken_id#retry1"]
+    assert [call["key"] for call in calls] == ["REQ-X-01@v1", "REQ-X-01#taken_id#retry1@v1"]
     assert "already used by an existing plan or candidate" in calls[1]["user"]
     assert "taken_id" in calls[0]["user"]  # the first prompt lists the existing ids
     assert (dirs["candidates_dir"] / "fresh_id.json").exists()
@@ -640,6 +661,7 @@ def gate_dirs(tmp_path: Path) -> dict:
         "plans_dir": tmp_path / "plans",
         "tests_dir": tmp_path / "generated_tests",
         "feedback_path": tmp_path / "feedback" / "feedback.jsonl",
+        "skill_path": v1_skill(tmp_path),
     }
 
 

@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 
 MAX_INPUT_CHARS = 16_000
-PURPOSES = ("std", "plan")
+PURPOSES = ("std", "plan", "reflection")
 
 MOCK_DIR = Path(__file__).parent / "mock_responses"
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
@@ -26,7 +26,7 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 REQUEST_TIMEOUT_S = 120
 MAX_RESPONSE_BYTES = 1_000_000
 
-_KEY_NAME = re.compile(r"^[A-Za-z0-9_.#-]+$")  # mock keys become file names: nothing else gets through
+_KEY_NAME = re.compile(r"^[A-Za-z0-9_.#@-]+$")  # mock keys become file names: nothing else gets through
 _ERROR_EXCERPT_CHARS = 200
 
 
@@ -59,7 +59,8 @@ def setting(name: str) -> str | None:
 def complete(system: str, user: str, *, purpose: str, key: str) -> str:
     """Ask the configured LLM backend and return its text answer.
 
-    purpose: "std" or "plan". key: identifies the request for mock lookup, e.g. "REQ-USERS-04".
+    purpose: "std", "plan" or "reflection". key: identifies the request for mock lookup, e.g. "REQ-USERS-04";
+    a version suffix like "REQ-USERS-04@v2" falls back to the unversioned mock file when there is no versioned one.
     Raises ValueError when the input exceeds the budget, before any backend is called.
     """
     if purpose not in PURPOSES:
@@ -80,10 +81,14 @@ def complete(system: str, user: str, *, purpose: str, key: str) -> str:
 
 
 def _mock_complete(purpose: str, key: str) -> str:
-    """The canned answer in mock_responses/<purpose>/<key>.md (or .json)."""
+    """The canned answer in mock_responses/<purpose>/<key>.md (or .json).
+
+    A key with a version suffix ("<key>@v2") uses that versioned file if it exists, else "<key>".
+    """
     if not _KEY_NAME.match(key):
-        raise ValueError(f"mock key {key!r} may only contain letters, digits and _ . # -")
-    candidates = [MOCK_DIR / purpose / f"{key}{suffix}" for suffix in (".md", ".json")]
+        raise ValueError(f"mock key {key!r} may only contain letters, digits and _ . # @ -")
+    keys = [key, key.split("@", 1)[0]] if "@" in key else [key]
+    candidates = [MOCK_DIR / purpose / f"{name}{suffix}" for name in keys for suffix in (".md", ".json")]
     for path in candidates:
         if path.is_file():
             return path.read_text(encoding="utf-8")

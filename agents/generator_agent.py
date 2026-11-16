@@ -32,6 +32,7 @@ from agents.review_gate import (
     mutation_path,
     record_decision,
     reject_candidate,
+    skill_version,
 )
 from engine import mutation_check
 from engine.catalog import catalog_text
@@ -231,7 +232,7 @@ def _safe_key_part(plan) -> str:
     return re.sub(r"[^a-z0-9_]", "_", str(test_id).lower())[:60] or "plan"
 
 
-def _settle_plan(plan, requirement_id, system, taken_ids, retries_used: list[int]):
+def _settle_plan(plan, requirement_id, system, taken_ids, retries_used: list[int], version_tag: str = ""):
     """Retry a plan until it can be staged. Returns (plan, errors); errors == [] means it can."""
     key_part = _safe_key_part(plan)  # the first attempt's id names every retry, so mock files stay predictable
     errors = plan_problems(plan, requirement_id, taken_ids)
@@ -242,8 +243,9 @@ def _settle_plan(plan, requirement_id, system, taken_ids, retries_used: list[int
         attempt += 1
         retries_used[0] += 1
         answer = llm.complete(
-            system, retry_user_prompt(plan, errors), purpose="plan", key=f"{requirement_id}#{key_part}#retry{attempt}"
-        )
+            system, retry_user_prompt(plan, errors), purpose="plan",
+            key=f"{requirement_id}#{key_part}#retry{attempt}{version_tag}",
+        )  # fmt: skip
         try:
             fixed = parse_json_output(answer)
         except ValueError as exc:
@@ -280,11 +282,12 @@ def _generate_plans(
     "mutation" lists (test_id, verdict or "error: ...") for every staged plan that was checked.
     """
     system = plan_system_prompt(skill_path)
+    version_tag = f"@v{skill_version(skill_path)}"  # mock answers can differ per skill version
     answer = llm.complete(
         system,
         plan_user_prompt(requirement_id, std_text, existing_test_ids(plans_dir, candidates_dir)),
         purpose="plan",
-        key=requirement_id,
+        key=f"{requirement_id}{version_tag}",
     )
     plans = parse_json_output(answer)
     if isinstance(plans, dict):
@@ -298,7 +301,7 @@ def _generate_plans(
     retries_used = [0]
     for first_attempt in plans:
         taken = existing_test_ids(plans_dir, candidates_dir)  # includes plans staged a moment ago
-        plan, errors = _settle_plan(first_attempt, requirement_id, system, taken, retries_used)
+        plan, errors = _settle_plan(first_attempt, requirement_id, system, taken, retries_used, version_tag)
         if errors:
             shown = plan if len(_compact(plan)) <= MAX_PLAN_CHARS else {"truncated_json": _compact(plan)[:MAX_PLAN_CHARS]}
             test_id = plan.get("test_id") if isinstance(plan, dict) else None
