@@ -4,11 +4,13 @@ Generated tests contain no setup code; they only request these fixtures.
 """
 
 import json
+import os
 import socket
 import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 import uvicorn
@@ -17,6 +19,7 @@ from demo_app.server import VALID_PASSWORD, VALID_USERNAME, app
 
 SERVER_START_TIMEOUT_S = 10
 READY_SCRIPT = "document.body.dataset.ready === 'true'"
+CHROMIUM_EXE_ENV = "ZEROPOM_CHROMIUM_EXE"
 
 
 def find_free_port() -> int:
@@ -70,6 +73,20 @@ def app_server():
 def base_url(app_server):
     """Override pytest-playwright's base_url so page.goto('/') hits the demo app."""
     return app_server
+
+
+@pytest.fixture(scope="session")
+def browser_type_launch_args(browser_type_launch_args):
+    """Launch the Chromium build named by ZEROPOM_CHROMIUM_EXE; unset means Playwright's own default.
+
+    For machines where the default build is blocked (e.g. by Windows Smart App Control).
+    """
+    exe = os.environ.get(CHROMIUM_EXE_ENV)
+    if not exe:
+        return browser_type_launch_args
+    if not Path(exe).is_file():
+        pytest.fail(f"{CHROMIUM_EXE_ENV} points to a file that does not exist: {exe}")
+    return {**browser_type_launch_args, "executable_path": exe}
 
 
 @pytest.fixture(scope="session")
