@@ -9,3 +9,6 @@ allure-report/
 # Secrets and staging (never committed)
 .env
 candidates/
+
+# Mutation check scratch folders (removed after each run)
+.mutation_*/

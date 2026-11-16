@@ -149,3 +149,164 @@ def test_the_healthy_app_ignores_a_missing_switch(app_page, monkeypatch):
     ui_blocks.smart_fill(app_page, "Password", "wrong-password")
     ui_blocks.smart_click(app_page, "Log in", exact=True)
     ui_blocks.expect_visible(app_page, "Invalid username or password")
+
+
+# --- the mutation check engine ---------------------------------------------------------
+
+from engine import mutation_check  # noqa: E402
+from engine.mutation_check import relevant_mutants, render_report, run_mutation_check  # noqa: E402
+from engine.transpiler import transpile_file  # noqa: E402
+
+
+def write_test(tmp_path: Path, test_id: str, requirement_id: str, steps: list[dict], start: str = "logged_in") -> Path:
+    """Write a plan into tmp_path and transpile it there; return the test file."""
+    plan = {"test_id": test_id, "requirement_id": requirement_id, "title": test_id.replace("_", " "), "start": start}
+    plan["steps"] = [{"step_id": f"s{number}", **step} for number, step in enumerate(steps, start=1)]
+    plan_path = tmp_path / "plans" / f"{test_id}.json"
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    return transpile_file(plan_path, tmp_path / "tests")
+
+
+def test_relevant_mutants_match_the_requirement_area():
+    assert relevant_mutants("REQ-USERS-03") == ["create_user_noop", "delete_user_noop", "search_ignored"]
+    assert relevant_mutants("REQ-CART-01") == ["cart_add_ignored", "cart_total_wrong"]
+    assert relevant_mutants("REQ-AUTH-02") == ["auth_error_hidden"]
+    assert relevant_mutants("REQ-NAV-01") == []
+    assert relevant_mutants("REQ-USERSX-01") == []  # whole-area match, not a prefix
+    assert relevant_mutants("not a requirement") == []
+    assert mutation_check.requirement_area("REQ-MULTI-PART-07") == "MULTI-PART"
+
+
+def test_survivor_warnings_use_the_mutant_descriptions():
+    assert mutation_check.survivor_warnings(["delete_user_noop"]) == [
+        "Survived delete_user_noop: this test would still pass if deleting a user did nothing."
+    ]
+
+
+def test_a_strong_existing_test_kills_every_relevant_mutant():
+    result = run_mutation_check(PROJECT / "generated_tests" / "test_login_wrong_password_shows_error.py", "REQ-AUTH-02")
+
+    assert result["verdict"] == "strong"
+    assert result["healthy_passed"] is True
+    assert (result["relevant"], result["killed"], result["survived"]) == (["auth_error_hidden"], ["auth_error_hidden"], [])
+    assert result["kill_rate"] == 1.0
+    assert result["warnings"] == [] and result["failure_excerpt"] is None
+
+
+def test_a_delete_checked_only_by_its_toast_is_weak(tmp_path, monkeypatch):
+    scratch_dirs = []
+    real_mkdtemp = mutation_check.tempfile.mkdtemp
+
+    def recording_mkdtemp(**kwargs):
+        scratch_dirs.append(real_mkdtemp(**kwargs))
+        return scratch_dirs[-1]
+
+    monkeypatch.setattr(mutation_check.tempfile, "mkdtemp", recording_mkdtemp)
+    test_file = write_test(tmp_path, "weak_delete", "REQ-USERS-03", [
+        {"action": "api.create_user", "args": {"name": "Rina Gold", "email": "rina@example.com"}},
+        {"action": "ui.open_page", "args": {"path": "/"}},
+        {"action": "ui.expect_table_row", "args": {"row_text": "Rina Gold"}},
+        {"action": "ui.click_in_table_row", "args": {"row_text": "Rina Gold", "button_text": "Delete"}},
+        {"action": "ui.expect_toast", "args": {"text": "User deleted"}},
+    ])  # fmt: skip
+
+    result = run_mutation_check(test_file, "REQ-USERS-03")
+
+    assert result["verdict"] == "weak"
+    assert result["killed"] == ["create_user_noop"]  # the row check notices a user that was never stored
+    assert result["survived"] == ["delete_user_noop", "search_ignored"]
+    assert result["kill_rate"] == round(1 / 3, 3)
+    assert "Survived delete_user_noop: this test would still pass if deleting a user did nothing." in result["warnings"]
+    assert "Survived delete_user_noop" in mutation_check.format_result(result)
+    assert scratch_dirs and not any(Path(folder).exists() for folder in scratch_dirs)  # scratch removed
+    assert Path(scratch_dirs[0]).parent == PROJECT  # inside the project, so the root conftest applies
+
+
+def test_a_plan_with_only_a_non_relevant_assertion_is_an_empty_test(tmp_path):
+    test_file = write_test(tmp_path, "greeting_only", "REQ-USERS-99", [
+        {"action": "ui.open_page", "args": {"path": "/"}},
+        {"action": "ui.expect_visible", "args": {"text": "Welcome, admin"}},
+    ])  # fmt: skip
+
+    result = run_mutation_check(test_file, "REQ-USERS-99")
+
+    assert result["verdict"] == "empty_test"
+    assert result["killed"] == [] and len(result["survived"]) == 3
+    assert result["kill_rate"] == 0.0
+
+
+def test_a_plan_that_fails_on_the_healthy_app_runs_no_mutant(tmp_path, monkeypatch):
+    runs = []
+    real_run = mutation_check._run_pytest
+
+    def recording_run(test_file, mutant, scratch):
+        runs.append(mutant)
+        return real_run(test_file, mutant, scratch)
+
+    monkeypatch.setattr(mutation_check, "_run_pytest", recording_run)
+    test_file = write_test(tmp_path, "wrong_badge", "REQ-CART-01", [
+        {"action": "ui.expect_visible", "args": {"text": "Cart (5)", "timeout_ms": 300}},
+    ])  # fmt: skip
+
+    result = run_mutation_check(test_file, "REQ-CART-01")
+
+    assert result["verdict"] == "fails_on_healthy"
+    assert result["healthy_passed"] is False
+    assert (result["killed"], result["survived"], result["kill_rate"]) == ([], [], None)
+    assert "Cart (5)" in result["failure_excerpt"]
+    assert runs == [None]  # only the healthy run
+
+
+def test_a_requirement_without_mutants_is_not_measurable():
+    result = run_mutation_check(PROJECT / "generated_tests" / "test_account_menu_profile.py", "REQ-NAV-01")
+
+    assert result["verdict"] == "not_measurable"
+    assert result["healthy_passed"] is True
+    assert (result["relevant"], result["kill_rate"]) == ([], None)
+
+
+def test_bad_inputs_are_refused_before_running(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        run_mutation_check(tmp_path / "test_missing.py", "REQ-USERS-01")
+    existing = PROJECT / "generated_tests" / "test_account_menu_profile.py"
+    with pytest.raises(ValueError, match="unknown mutant"):
+        run_mutation_check(existing, "REQ-NAV-01", mutants=["no_such_bug"])
+
+
+def fake_result(requirement_id, relevant, killed, verdict, healthy=True) -> dict:
+    survived = [name for name in relevant if name not in killed]
+    measured = healthy and bool(relevant)
+    return {
+        "requirement_id": requirement_id, "healthy_passed": healthy, "relevant": relevant, "killed": killed,
+        "survived": survived, "kill_rate": round(len(killed) / len(relevant), 3) if measured else None,
+        "verdict": verdict, "warnings": mutation_check.survivor_warnings(survived),
+    }  # fmt: skip
+
+
+def test_the_report_lists_each_test_and_the_overall_kill_rate():
+    users = ["create_user_noop", "delete_user_noop", "search_ignored"]
+    rows = [
+        ("delete_ok", fake_result("REQ-USERS-03", users, ["delete_user_noop"], "weak")),
+        ("login_ok", fake_result("REQ-AUTH-02", ["auth_error_hidden"], ["auth_error_hidden"], "strong")),
+        ("menu", fake_result("REQ-NAV-01", [], [], "not_measurable")),
+    ]
+    text = render_report(rows)
+
+    assert "**Overall kill rate: 2/4 (50%)** over 2 measurable tests." in text
+    assert "| delete_ok | REQ-USERS-03 | weak | 1/3 | create_user_noop, search_ignored |" in text
+    assert "| login_ok | REQ-AUTH-02 | strong | 1/1 | - |" in text
+    assert "| menu | REQ-NAV-01 | not_measurable | - | - |" in text
+    assert "- `delete_ok`: Survived search_ignored: this test would still pass if the user search had no effect" in text
+    assert render_report(rows) == text  # deterministic
+
+
+def test_the_cli_writes_the_report_for_chosen_tests(tmp_path, capsys):
+    report = tmp_path / "mutation_report.md"
+    exit_code = mutation_check.main(["--only", "account_menu_profile", "--report", str(report)])
+
+    out = capsys.readouterr().out
+    assert exit_code == 0
+    assert "account_menu_profile" in out and "Total time:" in out
+    assert "| account_menu_profile | REQ-NAV-01 | not_measurable | - | - |" in report.read_text(encoding="utf-8")
+    assert mutation_check.main(["--only", "no_such_test", "--report", str(report)]) == 2
