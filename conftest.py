@@ -28,10 +28,15 @@ READY_SCRIPT = "document.body.dataset.ready === 'true'"
 CHROMIUM_EXE_ENV = "ZEROPOM_CHROMIUM_EXE"
 
 
-def find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def bound_socket() -> socket.socket:
+    """A socket already bound to a free local port.
+
+    The server gets the socket itself, so the port is never released in between: parallel test
+    runs (e.g. the mutation check) cannot grab the same port and reach each other's app.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    return sock
 
 
 def post_json(url: str, payload: dict | None = None) -> dict:
@@ -58,9 +63,10 @@ def wait_until_healthy(base_url: str, timeout_s: float) -> bool:
 @pytest.fixture(scope="session")
 def app_server():
     """Run the demo app with uvicorn in a background thread; yield its base URL."""
-    port = find_free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
+    sock = bound_socket()
+    port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
 
     url = f"http://127.0.0.1:{port}"

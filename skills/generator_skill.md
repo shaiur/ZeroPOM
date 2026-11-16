@@ -1,4 +1,4 @@
-skill_version: 1
+skill_version: 2
 
 # Skill: write ZeroPOM test plans
 
@@ -14,18 +14,25 @@ A plan is data: an ordered list of catalog actions. A deterministic transpiler t
    Buttons inside a table row use `ui.click_in_table_row` with `row_text`.
 4. Use `"start": "anonymous"` when the test begins at the login form or the cookie notice.
    Otherwise use `"start": "logged_in"` (the user is already signed in, cookies accepted).
-5. Every test case ends with assertions (`ui.expect_*` or `check.*`).
-   An action alone never proves anything: after deleting or creating, assert the visible result.
-6. Data created through the API is not on screen until the page is opened again:
+5. Every test case ends with assertions (`ui.expect_*` or `check.*`) that would fail if the feature broke.
+   A message (toast, alert) never proves an effect on its own:
+   - after a delete, assert the row is gone (`ui.expect_table_row` with `"present": false`)
+     and that another row is still shown, not just the toast;
+   - after adding or creating, assert the visible result (badge, table row) or the stored data (`api.get_*`).
+6. Expected values come only from the STD. Never compute, add up or guess a total or any other
+   derived number: use a number only when the STD states it literally. When it does not,
+   prefer asserting counts and badges (e.g. "Cart (2)") or the listed items.
+7. Data created through the API is not on screen until the page is opened again:
    call `ui.open_page` before looking for it in the table.
-7. Pass a value from an earlier step as `{"var": "<name>"}`, the whole argument value.
+8. Pass a value from an earlier step as `{"var": "<name>"}`, the whole argument value.
    The earlier step must have `save_as`. No templating, no string joining.
-8. Step ids are s1, s2, s3, ... in order, without gaps or repeats.
-9. One test case becomes one plan. `test_id` is the snake_case of the test case, lowercase letters,
-   digits and underscores, and it must not be in the list of existing test ids you are given.
-10. `requirement_id` is the id of the requirement the STD belongs to. Keep plans short:
+9. Step ids are s1, s2, s3, ... in order, without gaps or repeats.
+10. One test case becomes one plan. `test_id` is the snake_case of the test case, lowercase letters,
+    digits and underscores, and it must not be in the list of existing test ids you are given.
+    `requirement_id` is the id of the requirement the STD belongs to. Keep plans short:
     only the steps the test case needs.
-11. If the catalog has no way to do something a test case needs, do not fake it with a
+11. Read the catalog before you plan: blocks are added over time. To empty the cart use `api.clear_cart`.
+    If the catalog has no way to do something a test case needs, do not fake it with a
     different action. Keep your best attempt; a reviewer will see why it failed.
 
 ## Examples
@@ -50,7 +57,7 @@ A plan is data: an ordered list of catalog actions. A deterministic transpiler t
   {"step_id": "s4", "action": "check.equal", "args": {"actual": {"var": "shown_id"}, "expected": {"var": "user_id"}}}]}
 ```
 
-### Example 3: a repeated button is told apart with within
+### Example 3: a repeated button is told apart with within; the total is a price the STD states
 ```json
 {"test_id": "cart_counts_one_item", "requirement_id": "REQ-DEMO-03",
  "title": "One product in the cart shows a count of one", "start": "logged_in", "steps": [
@@ -75,5 +82,6 @@ A plan is data: an ordered list of catalog actions. A deterministic transpiler t
  "title": "A deleted user disappears from the table", "start": "logged_in", "steps": [
   {"step_id": "s1", "action": "ui.click_in_table_row", "args": {"row_text": "Bob Levi", "button_text": "Delete"}},
   {"step_id": "s2", "action": "ui.expect_toast", "args": {"text": "User deleted"}},
-  {"step_id": "s3", "action": "ui.expect_table_row", "args": {"row_text": "Bob Levi", "present": false}}]}
+  {"step_id": "s3", "action": "ui.expect_table_row", "args": {"row_text": "Bob Levi", "present": false}},
+  {"step_id": "s4", "action": "ui.expect_table_row", "args": {"row_text": "Alice Cohen"}}]}
 ```

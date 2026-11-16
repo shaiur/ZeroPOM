@@ -135,12 +135,68 @@ def test_a_versioned_mock_key_falls_back_to_the_unversioned_answer(tmp_path, mon
         llm.complete("s", "u", purpose="plan", key="REQ-Y-01@v2")
 
 
-def test_skill_file_is_within_its_budget():
-    text = SKILL_PATH.read_text(encoding="utf-8")
-    assert text.splitlines()[0] == "skill_version: 1"
+@pytest.mark.parametrize(
+    ("path", "version"),
+    [(SKILL_PATH, 2), (PROJECT / "skills" / "history" / "generator_skill_v1.md", 1)],
+    ids=["current", "archived_v1"],
+)
+def test_skill_file_is_within_its_budget(path, version):
+    text = path.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == f"skill_version: {version}"
     assert len(text.splitlines()) <= 150
     assert len(text) <= 8_000
     assert len(re.findall(r"^### Example", text, flags=re.MULTILINE)) <= 5
+
+
+def test_skill_v2_uses_the_versioned_mock_answers_and_falls_back_for_the_rest(tmp_path, monkeypatch):
+    calls = spy_on_llm(monkeypatch)
+    dirs = {**work_dirs(tmp_path), "skill_path": SKILL_PATH}  # the committed skill, now v2
+
+    summary = generator_agent.run(PRD_PATH, ["REQ-USERS-03", "REQ-CART-02", "REQ-AUTH-02"], std_dir=tmp_path / "std",
+                                  report=lambda line: None, **dirs)  # fmt: skip
+
+    assert summary["staged"] == 4 and summary["auto_rejected"] == 0
+    assert [call["key"] for call in calls if call["purpose"] == "plan"] == ["REQ-AUTH-02@v2", "REQ-USERS-03@v2", "REQ-CART-02@v2"]
+    staged = {path.stem for path in review_gate.list_candidates(dirs["candidates_dir"])}
+    assert staged == {
+        "delete_user_removes_row", "cart_clear_resets_badge",  # from the @v2 answers
+        "login_wrong_password_shows_error", "login_unknown_user_shows_error",  # unversioned fallback
+    }  # fmt: skip
+    delete = load(dirs["candidates_dir"] / "delete_user_removes_row.json")
+    assert {"step_id": "s3", "action": "ui.expect_table_row", "args": {"row_text": "Dana Mizrahi", "present": False}} in delete["steps"]
+    clear = load(dirs["candidates_dir"] / "cart_clear_resets_badge.json")
+    assert "api.clear_cart" in [step["action"] for step in clear["steps"]]
+    assert all(record["skill_version"] == 2 for record in read_feedback(dirs["feedback_path"]))
+
+
+def test_the_v2_cart_answer_asserts_the_badge_instead_of_a_guessed_total():
+    (plan,) = json.loads((PROJECT / "agents" / "mock_responses" / "plan" / "REQ-CART-01@v2.json").read_text(encoding="utf-8"))
+    assert {"action": "ui.expect_visible", "args": {"text": "Cart (2)"}, "step_id": "s4"} in plan["steps"]
+    assert all(step["action"] != "check.field_equals" for step in plan["steps"])
+
+
+def test_the_committed_demo_round_2_is_consistent():
+    round2 = PROJECT / "demo" / "round2"
+    assert (round2 / "skills" / "generator_skill.md").read_text(encoding="utf-8") == SKILL_PATH.read_text(encoding="utf-8")
+    real = read_feedback(PROJECT / "feedback" / "feedback.jsonl")
+    demo = read_feedback(round2 / "feedback" / "feedback.jsonl")
+    assert demo[: len(real)] == real  # a copy of the real log, then only appended
+    added = demo[len(real):]
+    assert [(r["test_id"], r["skill_version"], r["decision"]) for r in added] == [
+        ("delete_user_removes_row", 2, "approved"),
+        ("cart_two_products_counted", 2, "edited"),
+        ("cart_clear_resets_badge", 2, "approved"),
+    ]
+    assert all(r["mutation"]["verdict"] == "weak" for r in added)
+    for name in ("delete_user_removes_row", "cart_two_products_counted", "cart_clear_resets_badge"):
+        plan = round2 / "plans" / f"{name}.json"
+        assert (round2 / "generated_tests" / f"test_{name}.py").read_text(encoding="utf-8") == transpiler.transpile(load(plan))
+    metrics_text = (PROJECT / "reports" / "metrics.md").read_text(encoding="utf-8")
+    assert metrics_text.startswith(
+        "# Learning metrics\n\n> Round 2 uses scripted mock answers. It demonstrates the mechanism, not real learning. "
+        "Real improvement requires real-LLM mode."
+    )
+    assert "| v1 | 12 |" in metrics_text and "| v2 | 3 |" in metrics_text
 
 
 # --- LLM backends ---------------------------------------------------------------
@@ -799,7 +855,7 @@ def test_record_decision_validates_and_appends_json_lines(tmp_path):
         "generated_plan", "approved_plan", "diff", "errors", "mutation",
     ]  # fmt: skip
     assert first["category"] is None
-    assert first["skill_version"] == 1
+    assert first["skill_version"] == 2  # the committed skill (default skill_path)
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", first["timestamp"])
 
     with pytest.raises(ValueError, match="needs a category"):
