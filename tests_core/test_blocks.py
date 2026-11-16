@@ -1,0 +1,122 @@
+"""Integration tests: the blocks beat each trap of the real demo app.
+
+One test per trap, plus API -> UI state passing. No sleeps: blocks wait on their own.
+"""
+
+import pytest
+from playwright.sync_api import expect
+
+from blocks import api_blocks, check_blocks, macro_blocks, ui_blocks
+from demo_app.server import VALID_PASSWORD, VALID_USERNAME
+
+NEW_USER = {"name": "Noa Peretz", "email": "noa@example.com"}
+
+
+@pytest.mark.ui
+def test_trap1_overlay_is_dismissed_before_clicking(app_page):
+    expect(app_page.get_by_role("dialog", name="We use cookies")).to_be_visible()
+
+    ui_blocks.smart_fill(app_page, "Username", VALID_USERNAME)
+    ui_blocks.smart_fill(app_page, "Password", VALID_PASSWORD)
+    ui_blocks.smart_click(app_page, "Log in")
+
+    ui_blocks.expect_visible(app_page, "Welcome, admin")
+    ui_blocks.expect_not_visible(app_page, "We use cookies")
+
+
+@pytest.mark.ui
+def test_trap2_identical_buttons_need_within(logged_in_page, api):
+    with pytest.raises(LookupError, match="within") as error:
+        ui_blocks.smart_click(logged_in_page, "Add to cart")
+    assert "4 elements match" in str(error.value)
+    ui_blocks.expect_visible(logged_in_page, "Cart (0)")
+
+    macro_blocks.add_product_to_cart(logged_in_page, "Wireless Mouse")
+
+    ui_blocks.expect_visible(logged_in_page, "Cart (1)")
+    items = api_blocks.get_cart(api)["items"]
+    check_blocks.equal([item["name"] for item in items], ["Wireless Mouse"])
+
+
+@pytest.mark.ui
+def test_trap3_async_table_row_action(logged_in_page):
+    # The table is still loading here (500-1000 ms); the block has to wait for the row itself.
+    ui_blocks.click_in_table_row(logged_in_page, "Bob Levi", "Delete")
+
+    ui_blocks.expect_table_row(logged_in_page, "Bob Levi", present=False)
+    ui_blocks.expect_table_row(logged_in_page, "Alice Cohen")
+
+
+@pytest.mark.ui
+def test_trap4_hover_menu(logged_in_page, monkeypatch):
+    # Before hovering, the menu item cannot be clicked (short timeout: we expect the failure).
+    with monkeypatch.context() as patch:
+        patch.setattr(ui_blocks, "DEFAULT_TIMEOUT_MS", 500)
+        with pytest.raises(LookupError, match="hover"):
+            ui_blocks.smart_click(logged_in_page, "Profile", role="link")
+    assert "#profile" not in logged_in_page.url
+
+    ui_blocks.hover(logged_in_page, "Account")
+    ui_blocks.smart_click(logged_in_page, "Profile", role="link")
+
+    assert logged_in_page.url.endswith("#profile")
+
+
+@pytest.mark.ui
+def test_trap5_disabled_button_and_toast(logged_in_page, monkeypatch):
+    expect(logged_in_page.get_by_role("button", name="Create")).to_be_disabled()
+    toasts = []
+    real_expect_toast = ui_blocks.expect_toast
+
+    def recording_expect_toast(page, text):
+        real_expect_toast(page, text)  # raises unless the toast really showed up
+        toasts.append(text)
+
+    monkeypatch.setattr(ui_blocks, "expect_toast", recording_expect_toast)
+
+    user_id = macro_blocks.create_user_via_ui(logged_in_page, NEW_USER["name"], NEW_USER["email"], "editor")
+
+    check_blocks.matches(user_id, r"^U-\d+$")
+    check_blocks.equal(toasts, ["User created"])
+    ui_blocks.expect_table_row(logged_in_page, NEW_USER["name"])
+    check_blocks.equal(ui_blocks.read_table_cell(logged_in_page, NEW_USER["name"], "Role"), "editor")
+
+
+@pytest.mark.ui
+def test_trap5_button_that_stays_disabled_is_reported(logged_in_page, monkeypatch):
+    monkeypatch.setattr(ui_blocks, "DEFAULT_TIMEOUT_MS", 500)
+    with pytest.raises(TimeoutError, match="stayed disabled"):
+        ui_blocks.smart_click(logged_in_page, "Create")
+
+
+@pytest.mark.ui
+def test_trap6_exact_label_match(app_page):
+    # The trap: a substring label match finds both "Name" and "Username".
+    assert app_page.get_by_label("Name").count() == 2
+    with pytest.raises(LookupError, match="2 elements match"):
+        ui_blocks.smart_fill(app_page, "Name", "Dana", exact=False)
+
+    ui_blocks.smart_fill(app_page, "Name", "Dana")
+
+    expect(app_page.get_by_label("Name", exact=True)).to_have_value("Dana")
+    expect(app_page.get_by_label("Username")).to_have_value("")
+
+
+@pytest.mark.ui
+def test_api_to_ui_state_passing(logged_in_page, api):
+    user_id = api_blocks.create_user(api, NEW_USER["name"], NEW_USER["email"])
+
+    ui_blocks.open_page(logged_in_page, "/")
+    shown_id = ui_blocks.read_table_cell(logged_in_page, row_text=NEW_USER["name"], column="ID")
+
+    check_blocks.equal(shown_id, user_id)
+
+
+@pytest.mark.api
+def test_api_cart_resolves_product_by_name(api):
+    api_blocks.add_to_cart(api, "Wireless Mouse", 2)
+
+    items = api_blocks.get_cart(api)["items"]
+    check_blocks.equal(len(items), 1)
+    check_blocks.equal(items[0]["name"], "Wireless Mouse")
+    check_blocks.equal(items[0]["quantity"], 2)
