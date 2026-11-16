@@ -3,6 +3,7 @@
     "test_id": "delete_user_confirmation",
     "requirement_id": "REQ-USERS-03",
     "title": "Deleting a user shows a confirmation",
+    "test_case_id": "TC-REQ-USERS-03-01",
     "start": "logged_in",
     "steps": [
       {

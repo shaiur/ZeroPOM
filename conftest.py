@@ -4,6 +4,7 @@ Generated tests contain no setup code; they only request these fixtures.
 """
 
 import json
+import os
 import socket
 import threading
 import time
@@ -14,8 +15,13 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from agents.llm import setting
-from demo_app.server import VALID_PASSWORD, VALID_USERNAME, app
+from demo_app.mutants import ALLOW_ENV, MUTANT_ENV, MUTANTS
+
+# The mutation switch routes are registered at import time, so allow them before the import.
+os.environ[ALLOW_ENV] = "1"
+
+from agents.llm import setting  # noqa: E402
+from demo_app.server import VALID_PASSWORD, VALID_USERNAME, app  # noqa: E402
 
 SERVER_START_TIMEOUT_S = 10
 READY_SCRIPT = "document.body.dataset.ready === 'true'"
@@ -95,10 +101,21 @@ def browser_context_args(browser_context_args):
     return {**browser_context_args, "viewport": {"width": 1280, "height": 800}}
 
 
+@pytest.fixture(scope="session")
+def active_mutant() -> str | None:
+    """The mutant named by env ZEROPOM_MUTANT for this whole run (None: the healthy app)."""
+    name = os.environ.get(MUTANT_ENV) or None
+    if name is not None and name not in MUTANTS:
+        pytest.fail(f"{MUTANT_ENV}={name!r} is not a mutant; known: {', '.join(MUTANTS)}")
+    return name
+
+
 @pytest.fixture(autouse=True)
-def reset_app_state(app_server):
-    """Restore seed data before every test for full isolation."""
+def reset_app_state(app_server, active_mutant):
+    """Restore seed data before every test for full isolation; then switch on the run's mutant, if any."""
     post_json(f"{app_server}/api/reset")
+    if active_mutant is not None:
+        post_json(f"{app_server}/api/_mutation", {"mutant": active_mutant})
 
 
 @pytest.fixture

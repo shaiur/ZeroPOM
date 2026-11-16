@@ -29,7 +29,13 @@ HEADER = (
 # Block module name (as imported in generated code) -> catalog namespace.
 _NAMESPACES = {action["module"]: name.split(".")[0] for name, action in ACTIONS.items()}
 _PLAIN_IMPORTS = ("allure", "pytest")
-_ALLOWED_DECORATORS = ("pytest.mark.generated", "pytest.mark.requirement('...')", "allure.title('...')")
+_ALLOWED_DECORATORS = (
+    "pytest.mark.generated",
+    "pytest.mark.requirement('...')",
+    "pytest.mark.test_case('...')",
+    "allure.title('...')",
+)
+_ONE_STRING_DECORATORS = ("pytest.mark.requirement", "pytest.mark.test_case", "allure.title")
 
 
 def _fixture_name(plan: TestOrchestrator, fixture_param: str) -> str:
@@ -67,6 +73,10 @@ def transpile(plan: dict | TestOrchestrator) -> str:
         "",
         "@pytest.mark.generated",
         f"@pytest.mark.requirement({plan.requirement_id!r})",
+    ]
+    if plan.test_case_id is not None:  # only when present, so older plans keep byte-identical output
+        lines.append(f"@pytest.mark.test_case({plan.test_case_id!r})")
+    lines += [
         f"@allure.title({plan.title!r})",
         f"def test_{plan.test_id}({', '.join(fixtures)}):",
     ]
@@ -125,7 +135,7 @@ def _guard_decorator(node: ast.expr) -> str | None:
         and isinstance(node.args[0], ast.Constant)
         and type(node.args[0].value) is str
     )
-    if one_string and _dotted(node.func) in ("pytest.mark.requirement", "allure.title"):
+    if one_string and _dotted(node.func) in _ONE_STRING_DECORATORS:
         return None
     return f"line {node.lineno}: decorator not allowed; only {', '.join(_ALLOWED_DECORATORS)}"
 

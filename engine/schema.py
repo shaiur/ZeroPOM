@@ -117,6 +117,7 @@ class TestOrchestrator(BaseModel):
     test_id: str = Field(pattern=r"^[a-z0-9_]+$")
     requirement_id: str = Field(pattern=r"^REQ-[A-Z0-9-]+$")
     title: str = Field(min_length=1)
+    test_case_id: str | None = Field(default=None, pattern=r"^TC-[A-Z0-9-]+-\d{2}$")  # the STD test case, if known
     start: Literal["logged_in", "anonymous"] = "logged_in"  # which page fixture the test starts from
     steps: list[TestStep] = Field(min_length=1, max_length=MAX_STEPS)
 
@@ -185,6 +186,7 @@ _PATTERN_HINTS = {
     "step_id": "use 's' followed by a number, e.g. 's1', 's2'",
     "test_id": "use lowercase letters, digits and underscores, e.g. 'login_shows_welcome'",
     "requirement_id": "use 'REQ-' followed by capitals, digits or dashes, e.g. 'REQ-USERS-001'",
+    "test_case_id": "use the STD test case id, 'TC-' + the requirement id + '-NN', e.g. 'TC-REQ-USERS-01-02'",
     "var": "use the plain name given in an earlier step's save_as, e.g. 'user_id'",
 }
 

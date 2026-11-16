@@ -3,6 +3,7 @@
     "test_id": "form_user_stored_with_typed_values",
     "requirement_id": "REQ-USERS-02",
     "title": "A user created through the form is stored with the typed values",
+    "test_case_id": "TC-REQ-USERS-02-01",
     "start": "logged_in",
     "steps": [
       {

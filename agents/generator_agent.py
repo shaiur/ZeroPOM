@@ -45,9 +45,11 @@ does not mention."""
 PLAN_FORMAT = """## Output format
 Return ONLY a JSON array of plans (no code fences, no commentary), one plan per STD test case:
 [{"test_id": "snake_case_name", "requirement_id": "<the requirement id>", "title": "...",
+  "test_case_id": "<the STD test case id it implements, e.g. TC-REQ-AUTH-01-02>",
   "start": "logged_in" or "anonymous",
   "steps": [{"step_id": "s1", "action": "<catalog action>", "args": {"<argument>": <value>}, "save_as": "<optional name>"}]}]
-An argument value is a string, number, boolean, null, or {"var": "<name>"} (a value saved by an earlier step)."""
+An argument value is a string, number, boolean, null, or {"var": "<name>"} (a value saved by an earlier step).
+Copy test_case_id from the STD heading ('## TC-...: title') of the test case the plan implements."""
 
 _REQ_HEADING = re.compile(r"^### (REQ-[A-Z0-9-]+): (.+?)\s*$")
 _ANY_REQ_HEADING = re.compile(r"^### REQ")

@@ -3,6 +3,7 @@
     "test_id": "account_menu_settings_link",
     "requirement_id": "REQ-NAV-01",
     "title": "Settings in the hover-only Account menu changes the address",
+    "test_case_id": "TC-REQ-NAV-01-01",
     "start": "logged_in",
     "steps": [
       {
@@ -41,6 +42,7 @@
     "test_id": "account_menu_logout_shows_login_form",
     "requirement_id": "REQ-NAV-01",
     "title": "Log out in the Account menu shows the login form again",
+    "test_case_id": "TC-REQ-NAV-01-02",
     "start": "logged_in",
     "steps": [
       {

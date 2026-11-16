@@ -477,3 +477,44 @@ def test_transpile_raises_if_its_own_output_fails_the_guard(monkeypatch):
 
     with pytest.raises(RuntimeError, match="simulated problem"):
         transpile(GOLDEN_PLAN)
+
+
+# --- test_case_id ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case_id", ["TC-REQ-USERS-01-02", "TC-REQ-CART-02-01", "TC-X-01"])
+def test_test_case_id_accepts_the_std_pattern(case_id):
+    assert validate_plan({**GOLDEN_PLAN, "test_case_id": case_id}).test_case_id == case_id
+
+
+@pytest.mark.parametrize("case_id", ["TC-REQ-USERS-01-2", "tc-REQ-USERS-01-02", "REQ-USERS-01-02", "TC-REQ-USERS-01-02 ", ""])
+def test_test_case_id_rejects_other_formats(case_id):
+    from engine.schema import plan_errors
+
+    with pytest.raises(ValidationError):
+        validate_plan({**GOLDEN_PLAN, "test_case_id": case_id})
+    assert any(line.startswith("test_case_id: ") and "TC-" in line for line in plan_errors({**GOLDEN_PLAN, "test_case_id": case_id}))
+
+
+def test_the_test_case_marker_is_emitted_only_when_present():
+    without = transpile(GOLDEN_PLAN)
+    assert without == GOLDEN_SOURCE
+    assert "test_case" not in without
+    assert transpile({**GOLDEN_PLAN, "test_case_id": None}) == GOLDEN_SOURCE
+
+    with_id = transpile({**GOLDEN_PLAN, "test_case_id": "TC-REQ-USERS-01-01"})
+    assert with_id == GOLDEN_SOURCE.replace(
+        "@pytest.mark.requirement('REQ-USERS-01')\n",
+        "@pytest.mark.requirement('REQ-USERS-01')\n@pytest.mark.test_case('TC-REQ-USERS-01-01')\n",
+    )
+    assert guard_generated_source(with_id) == []
+
+
+def test_the_guard_allows_only_a_one_string_test_case_marker():
+    bad = GOLDEN_SOURCE.replace("@pytest.mark.generated\n", "@pytest.mark.generated\n@pytest.mark.test_case(1, 2)\n")
+    assert any("decorator not allowed" in problem for problem in guard_generated_source(bad))
+
+
+def test_the_test_case_marker_is_registered():
+    ini = (REPO_ROOT / "pytest.ini").read_text(encoding="utf-8")
+    assert "test_case(id):" in ini

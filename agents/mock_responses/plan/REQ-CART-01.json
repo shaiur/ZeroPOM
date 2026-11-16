@@ -3,6 +3,7 @@
     "test_id": "cart_two_products_total",
     "requirement_id": "REQ-CART-01",
     "title": "Two different products are counted and the total adds up",
+    "test_case_id": "TC-REQ-CART-01-01",
     "start": "logged_in",
     "steps": [
       {

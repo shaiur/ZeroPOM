@@ -244,3 +244,14 @@ def test_smart_fill_without_clear_first_appends(page):
 
     expect(page.get_by_label("Search")).to_have_value("wireless")
     expect(page.get_by_role("status")).to_have_text("")  # no Enter, so nothing was submitted
+
+
+@pytest.mark.api
+def test_api_clear_cart_empties_the_cart(api):
+    api_blocks.add_to_cart(api, "Wireless Mouse", 2)
+    api_blocks.add_to_cart(api, "USB-C Hub")
+
+    cleared = api_blocks.clear_cart(api)
+
+    check_blocks.equal(cleared, {"items": [], "total": 0})
+    check_blocks.equal(api_blocks.get_cart(api)["items"], [])

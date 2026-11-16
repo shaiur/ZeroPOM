@@ -3,6 +3,7 @@
     "test_id": "api_created_editor_has_role_in_table",
     "requirement_id": "REQ-USERS-01",
     "title": "An API-created editor is listed with the API's ID and role",
+    "test_case_id": "TC-REQ-USERS-01-01",
     "start": "logged_in",
     "steps": [
       {

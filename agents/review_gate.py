@@ -49,7 +49,7 @@ _DECISION_WORDS = {
 }  # fmt: skip
 _TEST_ID = re.compile(r"^[a-z0-9_]+$")
 _STEP_FIELDS = ("action", "args", "save_as")
-_PLAN_FIELDS = {"test_id": None, "requirement_id": None, "title": None, "start": "logged_in"}  # field -> default
+_PLAN_FIELDS = {"test_id": None, "requirement_id": None, "title": None, "test_case_id": None, "start": "logged_in"}  # field -> default
 
 
 # --- feedback -------------------------------------------------------------------

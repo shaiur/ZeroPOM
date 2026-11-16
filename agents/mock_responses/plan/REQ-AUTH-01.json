@@ -3,6 +3,7 @@
     "test_id": "valid_login_shows_welcome",
     "requirement_id": "REQ-AUTH-01",
     "title": "Valid credentials show the greeting and the users table",
+    "test_case_id": "TC-REQ-AUTH-01-01",
     "start": "anonymous",
     "steps": [
       {

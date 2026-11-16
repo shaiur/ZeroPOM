@@ -5,6 +5,7 @@ Run manually with: python -m demo_app.server  (http://127.0.0.1:8000)
 """
 
 import copy
+import os
 import secrets
 from pathlib import Path
 
@@ -12,6 +13,8 @@ import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+
+from demo_app.mutants import ALLOW_ENV, MUTANTS
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -36,6 +39,7 @@ users: dict[str, dict] = {}
 products: dict[str, dict] = {}
 cart: dict[str, int] = {}  # product_id -> quantity
 next_user_number = 0
+active_mutant: str | None = None  # a deliberate bug for mutation testing; see demo_app/mutants.py
 
 # Issued tokens survive /api/reset on purpose, so a test can reset mid-test
 # without losing its authenticated session.
@@ -43,13 +47,14 @@ tokens: set[str] = set()
 
 
 def reset_state() -> None:
-    global next_user_number
+    global next_user_number, active_mutant
     users.clear()
     users.update({u["id"]: copy.deepcopy(u) for u in SEED_USERS})
     products.clear()
     products.update({p["id"]: copy.deepcopy(p) for p in SEED_PRODUCTS})
     cart.clear()
     next_user_number = 1001 + len(SEED_USERS)
+    active_mutant = None
 
 
 reset_state()
@@ -71,6 +76,18 @@ class CartAdd(BaseModel):
     quantity: int = Field(default=1, ge=1)
 
 
+class MutationSwitch(BaseModel):
+    mutant: str | None
+
+
+def mutations_allowed() -> bool:
+    return os.environ.get(ALLOW_ENV) == "1"
+
+
+def mutant_is(name: str) -> bool:
+    return active_mutant == name
+
+
 def require_auth(authorization: str | None = Header(default=None)) -> None:
     """Reject requests without a valid 'Authorization: Bearer <token>' header."""
     scheme, _, token = (authorization or "").partition(" ")
@@ -89,6 +106,8 @@ def cart_view() -> dict:
         for pid, qty in cart.items()
     ]
     total = round(sum(i["price"] * i["quantity"] for i in items), 2)
+    if mutant_is("cart_total_wrong"):
+        total = round(total + 1.00, 2)
     return {"items": items, "total": total}
 
 
@@ -131,7 +150,8 @@ def create_user(body: UserCreate) -> dict:
     global next_user_number
     user = {"id": f"U-{next_user_number}", **body.model_dump()}
     next_user_number += 1
-    users[user["id"]] = user
+    if not mutant_is("create_user_noop"):
+        users[user["id"]] = user
     return user
 
 
@@ -144,8 +164,10 @@ def get_user(user_id: str) -> dict:
 
 @app.delete("/api/users/{user_id}", status_code=204, dependencies=auth)
 def delete_user(user_id: str) -> Response:
-    if users.pop(user_id, None) is None:
+    if user_id not in users:
         raise HTTPException(status_code=404, detail="User not found")
+    if not mutant_is("delete_user_noop"):
+        del users[user_id]
     return Response(status_code=204)
 
 
@@ -163,7 +185,8 @@ def get_cart() -> dict:
 def add_to_cart(body: CartAdd) -> dict:
     if body.product_id not in products:
         raise HTTPException(status_code=404, detail="Product not found")
-    cart[body.product_id] = cart.get(body.product_id, 0) + body.quantity
+    if not mutant_is("cart_add_ignored"):
+        cart[body.product_id] = cart.get(body.product_id, 0) + body.quantity
     return cart_view()
 
 
@@ -171,6 +194,35 @@ def add_to_cart(body: CartAdd) -> dict:
 def clear_cart() -> dict:
     cart.clear()
     return cart_view()
+
+
+# --- Mutation switch (test-only) ----------------------------------------------------
+# The routes are registered only when ZEROPOM_ALLOW_MUTATIONS=1 at import time, and each
+# request checks the variable again, so turning it off later also answers 404.
+
+
+def _require_mutations_allowed() -> None:
+    if not mutations_allowed():
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+def get_mutation() -> dict:
+    _require_mutations_allowed()
+    return {"mutant": active_mutant}
+
+
+def set_mutation(body: MutationSwitch) -> dict:
+    global active_mutant
+    _require_mutations_allowed()
+    if body.mutant is not None and body.mutant not in MUTANTS:
+        raise HTTPException(status_code=400, detail=f"unknown mutant; known: {', '.join(MUTANTS)}")
+    active_mutant = body.mutant
+    return {"mutant": active_mutant}
+
+
+if mutations_allowed():
+    app.add_api_route("/api/_mutation", get_mutation, methods=["GET"], include_in_schema=False)
+    app.add_api_route("/api/_mutation", set_mutation, methods=["POST"], include_in_schema=False)
 
 
 if __name__ == "__main__":

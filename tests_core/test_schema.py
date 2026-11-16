@@ -311,7 +311,7 @@ def test_plan_errors_handles_top_level_problems():
     lines = plan_errors(plan(ASSERTION, test_id="New User", author="AI"))
 
     assert lines[0].startswith("test_id: 'New User' has the wrong format; use lowercase letters")
-    assert lines[1] == "author: unknown field; remove it. Allowed fields: test_id, requirement_id, title, start, steps"
+    assert lines[1] == "author: unknown field; remove it. Allowed fields: test_id, requirement_id, title, test_case_id, start, steps"
     assert len(plan_errors("not a plan")) == 1
 
 

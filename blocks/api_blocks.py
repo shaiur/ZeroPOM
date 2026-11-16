@@ -60,3 +60,9 @@ def add_to_cart(api: APIRequestContext, product_name: str, quantity: int = 1) ->
 def get_cart(api: APIRequestContext) -> dict:
     """Return the cart as a dict: items (name, price, quantity) and total"""
     return _call(api, "GET", "/api/cart").json()
+
+
+@step_logger
+def clear_cart(api: APIRequestContext) -> dict:
+    """Empty the cart and return it (no items, total 0)"""
+    return _call(api, "DELETE", "/api/cart").json()

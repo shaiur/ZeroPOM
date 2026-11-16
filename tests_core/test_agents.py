@@ -383,20 +383,21 @@ def test_mock_generation_end_to_end(tmp_path):
     report = []
     summary = generator_agent.run(PRD_PATH, std_dir=tmp_path / "std", report=report.append, **dirs)
 
-    assert summary == {"requirements": 9, "std_written": 9, "staged": 12, "auto_rejected": 1, "retries": 3, "failed": 0}
+    # REQ-CART-02 needed api.clear_cart; since that block exists, its first answer is valid.
+    assert summary == {"requirements": 9, "std_written": 9, "staged": 13, "auto_rejected": 0, "retries": 1, "failed": 0}
     assert len(report) == 9
     assert sorted(path.stem for path in (tmp_path / "std").glob("*.md")) == sorted(
         r["id"] for r in generator_agent.read_prd(PRD_PATH)
     )
 
     staged = sorted(dirs["candidates_dir"].glob("*.json"))
-    assert len(staged) == 12
+    assert len(staged) == 13
     for path in staged:
         plan = json.loads(path.read_text(encoding="utf-8"))
         validate_plan(plan)  # raises if invalid
         assert path.stem == plan["test_id"]
         assert plan["test_id"] not in STEP3_PLAN_IDS  # new ids, no collision with the Step 3 plans
-    assert len(read_feedback(dirs["feedback_path"])) == 1  # only the auto-rejection; no candidate is a decision yet
+    assert read_feedback(dirs["feedback_path"]) == []  # no auto-rejection, and no candidate is a decision yet
 
 
 def test_mock_generation_can_be_limited_to_chosen_requirements(tmp_path):
@@ -448,7 +449,22 @@ def test_the_retry_prompt_holds_only_the_plan_and_its_error_lines(tmp_path, monk
     assert len(retry["user"]) < 1_500
 
 
+def cart_plan_using(action: str) -> dict:
+    """The REQ-CART-02 plan as the model wrote it before api.clear_cart existed, emptying the cart with `action`."""
+    plan = json.loads((PROJECT / "agents" / "mock_responses" / "plan" / "REQ-CART-02.json").read_text(encoding="utf-8"))[0]
+    plan["steps"][1]["action"] = action
+    return plan
+
+
 def test_auto_rejection_after_two_failed_retries(tmp_path, monkeypatch):
+    use_mock_answers(
+        monkeypatch, tmp_path,
+        **{
+            "REQ-CART-02": [cart_plan_using("api.empty_cart")],
+            "REQ-CART-02__cart_clear_empties_badge__retry1": cart_plan_using("api.wipe_cart"),
+            "REQ-CART-02__cart_clear_empties_badge__retry2": cart_plan_using("macro.clear_cart"),
+        },
+    )  # fmt: skip
     calls = spy_on_llm(monkeypatch)
     dirs = work_dirs(tmp_path)
 
@@ -471,6 +487,18 @@ def test_auto_rejection_after_two_failed_retries(tmp_path, monkeypatch):
     assert record["diff"] is None
     assert any("unknown action 'macro.clear_cart'" in line for line in record["errors"])  # the LAST attempt's errors
     assert record["generated_plan"]["steps"][1]["action"] == "macro.clear_cart"
+
+
+def test_the_real_clear_cart_answer_is_staged_now_that_the_block_exists(tmp_path, monkeypatch):
+    calls = spy_on_llm(monkeypatch)
+    dirs = work_dirs(tmp_path)
+
+    staged = generator_agent.generate_plans("REQ-CART-02", real_std("REQ-CART-02"), **dirs)
+
+    assert [plan["test_id"] for plan in staged] == ["cart_clear_empties_badge"]
+    assert staged[0]["steps"][1]["action"] == "api.clear_cart"
+    assert len(calls) == 1  # no retry needed any more
+    assert read_feedback(dirs["feedback_path"]) == []
 
 
 def test_a_taken_test_id_triggers_a_retry(tmp_path, monkeypatch):

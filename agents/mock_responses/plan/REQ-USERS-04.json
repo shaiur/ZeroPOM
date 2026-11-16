@@ -3,6 +3,7 @@
     "test_id": "search_users_by_name_filters_table",
     "requirement_id": "REQ-USERS-04",
     "title": "Searching by name keeps only the matching user",
+    "test_case_id": "TC-REQ-USERS-04-01",
     "start": "logged_in",
     "steps": [
       {
@@ -42,6 +43,7 @@
     "test_id": "search_users_by_email_fragment",
     "requirement_id": "REQ-USERS-04",
     "title": "Searching by part of an email address finds the user",
+    "test_case_id": "TC-REQ-USERS-04-02",
     "start": "logged_in",
     "steps": [
       {
@@ -73,6 +75,7 @@
     "test_id": "search_users_clear_restores_rows",
     "requirement_id": "REQ-USERS-04",
     "title": "Clearing the search shows every user again",
+    "test_case_id": "TC-REQ-USERS-04-03",
     "start": "logged_in",
     "steps": [
       {

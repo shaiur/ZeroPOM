@@ -3,6 +3,7 @@
     "test_id": "login_wrong_password_shows_error",
     "requirement_id": "REQ-AUTH-02",
     "title": "A wrong password shows an error and does not sign in",
+    "test_case_id": "TC-REQ-AUTH-02-01",
     "start": "anonymous",
     "steps": [
       {
@@ -49,6 +50,7 @@
     "test_id": "login_unknown_user_shows_error",
     "requirement_id": "REQ-AUTH-02",
     "title": "An unknown username gets the same error message",
+    "test_case_id": "TC-REQ-AUTH-02-02",
     "start": "anonymous",
     "steps": [
       {

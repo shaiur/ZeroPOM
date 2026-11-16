@@ -126,6 +126,7 @@
 
     let allUsers = [];
     let toastTimer = null;
+    let mutant = null;  // test-only deliberate bug; read from /api/_mutation when that route exists
 
     const $ = (id) => document.getElementById(id);
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -172,6 +173,7 @@
         body: JSON.stringify({ username: $("username").value, password: $("password").value }),
       });
       if (!response.ok) {
+        if (mutant === "auth_error_hidden") return;
         $("login-error").textContent = "Invalid username or password";
         $("login-error").hidden = false;
         return;
@@ -228,7 +230,7 @@
     }
 
     function renderUsers() {
-      const query = $("user-search").value.trim().toLowerCase();
+      const query = mutant === "search_ignored" ? "" : $("user-search").value.trim().toLowerCase();
       const visible = allUsers.filter((u) =>
         [u.name, u.email, u.role].some((field) => field.toLowerCase().includes(query)));
       $("users-body").replaceChildren(...visible.map(userRow));
@@ -329,8 +331,19 @@
       $("cart-badge").textContent = `Cart (${count})`;
     }
 
+    // --- Mutation switch (test-only): the route answers 404 unless mutations are allowed ---
+    async function loadMutant() {
+      try {
+        const response = await fetch("/api/_mutation");
+        if (response.ok) mutant = (await response.json()).mutant;
+      } catch (error) {
+        mutant = null;
+      }
+    }
+
     // --- Startup ---
     async function init() {
+      await loadMutant();
       initCookieOverlay();
       $("login-form").addEventListener("submit", handleLogin);
       $("logout-button").addEventListener("click", handleLogout);
