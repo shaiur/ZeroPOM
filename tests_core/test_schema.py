@@ -3,6 +3,7 @@ macros stay one layer deep and telemetry keeps failures readable."""
 
 import ast
 import inspect
+import re
 
 import pytest
 from pydantic import ValidationError
@@ -85,21 +86,21 @@ def test_scalar_args_keep_their_json_type():
 USE_TEXT = "use the visible text or accessible name"
 
 SELECTOR_CASES = {
-    "xpath_double_slash": ("//button[@id='save']", "s1.args.text: looks like an XPath"),
-    "xpath_absolute": ("/html/body/div[2]/button", "s1.args.text: looks like an XPath"),
-    "xpath_grouped": ("(//button)[1]", "s1.args.text: looks like an XPath"),
-    "xpath_engine": ("xpath=//button", "s1.args.text: looks like an XPath"),
-    "css_id": ("#create-user-button", "s1.args.text: looks like a CSS selector"),
-    "css_class": (".product-card", "s1.args.text: looks like a CSS selector"),
-    "css_engine": ("css=button", "s1.args.text: looks like a CSS selector"),
-    "css_attribute": ("button[data-test='save']", "s1.args.text: looks like a CSS selector"),
-    "css_attribute_equals": ("input[name=email]", "s1.args.text: looks like a CSS selector"),
-    "css_child": ("form > button", "s1.args.text: looks like a CSS selector"),
-    "engine_text": ("text=Log in", "s1.args.text: looks like a Playwright selector engine"),
-    "engine_role": ("role=button[name='Log in']", "s1.args.text: looks like a Playwright selector engine"),
-    "engine_testid": ("data-testid=submit", "s1.args.text: looks like a Playwright selector engine"),
-    "engine_internal": ("internal:label=Email", "s1.args.text: looks like a Playwright selector engine"),
-    "engine_chain": ("Users >> Delete", "s1.args.text: looks like a Playwright selector engine"),
+    "xpath_double_slash": ("//button[@id='save']", "steps[s1].args.text: looks like an XPath"),
+    "xpath_absolute": ("/html/body/div[2]/button", "steps[s1].args.text: looks like an XPath"),
+    "xpath_grouped": ("(//button)[1]", "steps[s1].args.text: looks like an XPath"),
+    "xpath_engine": ("xpath=//button", "steps[s1].args.text: looks like an XPath"),
+    "css_id": ("#create-user-button", "steps[s1].args.text: looks like a CSS selector"),
+    "css_class": (".product-card", "steps[s1].args.text: looks like a CSS selector"),
+    "css_engine": ("css=button", "steps[s1].args.text: looks like a CSS selector"),
+    "css_attribute": ("button[data-test='save']", "steps[s1].args.text: looks like a CSS selector"),
+    "css_attribute_equals": ("input[name=email]", "steps[s1].args.text: looks like a CSS selector"),
+    "css_child": ("form > button", "steps[s1].args.text: looks like a CSS selector"),
+    "engine_text": ("text=Log in", "steps[s1].args.text: looks like a Playwright selector engine"),
+    "engine_role": ("role=button[name='Log in']", "steps[s1].args.text: looks like a Playwright selector engine"),
+    "engine_testid": ("data-testid=submit", "steps[s1].args.text: looks like a Playwright selector engine"),
+    "engine_internal": ("internal:label=Email", "steps[s1].args.text: looks like a Playwright selector engine"),
+    "engine_chain": ("Users >> Delete", "steps[s1].args.text: looks like a Playwright selector engine"),
 }
 
 
@@ -125,7 +126,7 @@ def test_every_locator_param_is_checked(param):
     }
     action, other_args = actions[param]
 
-    with pytest.raises(ValidationError, match=f"s1.args.{param}: looks like a CSS selector"):
+    with pytest.raises(ValidationError, match=re.escape(f"steps[s1].args.{param}: looks like a CSS selector")):
         validate_plan(plan(step("s1", action, **other_args, **{param: "#users-body"}), ASSERTION))
 
 
@@ -134,7 +135,7 @@ def test_rejects_templating_in_any_arg(value):
     with pytest.raises(ValidationError) as error:
         validate_plan(plan(step("s1", "ui.smart_fill", label="Name", value=value), ASSERTION))
 
-    assert "s1.args.value: templating is not supported" in str(error.value)
+    assert "steps[s1].args.value: templating is not supported" in str(error.value)
     assert '{"var": "<name>"}' in str(error.value)
 
 
@@ -145,27 +146,27 @@ REJECTED_PLANS = {
     ),
     "unknown_arg": (
         plan(step("s1", "ui.smart_click", text="Save", selector="Save"), ASSERTION),
-        "s1.args.selector: unknown argument for ui.smart_click; allowed arguments: text, role, exact, within, force",
+        "steps[s1].args.selector: unknown argument for ui.smart_click; allowed arguments: text, role, exact, within, force",
     ),
     "missing_required_arg": (
         plan(step("s1", "ui.smart_fill", label="Name"), ASSERTION),
-        "s1.args: missing required argument 'value' for ui.smart_fill",
+        "steps[s1].args: missing required argument 'value' for ui.smart_fill",
     ),
     "page_in_args": (
         plan(step("s1", "ui.smart_click", page="page", text="Save"), ASSERTION),
-        "s1.args.page: do not pass 'page'",
+        "steps[s1].args.page: do not pass 'page'",
     ),
     "api_in_args": (
         plan(step("s1", "api.list_users", api="api"), ASSERTION),
-        "s1.args.api: do not pass 'api'",
+        "steps[s1].args.api: do not pass 'api'",
     ),
     "undefined_var": (
         plan(step("s1", "api.get_user", user_id={"var": "user_id"}), ASSERTION),
-        "s1.args.user_id: variable 'user_id' is not saved by an earlier step; add save_as",
+        "steps[s1].args.user_id: variable 'user_id' is not saved by an earlier step; add save_as",
     ),
     "var_used_before_it_is_saved": (
         plan(step("s2", "api.get_user", user_id={"var": "user_id"}), CREATE_USER, ASSERTION),
-        "s2.args.user_id: variable 'user_id' is not saved by an earlier step; it is saved by s1",
+        "steps[s2].args.user_id: variable 'user_id' is not saved by an earlier step; it is saved by s1",
     ),
     "var_with_extra_keys": (
         plan(CREATE_USER, step("s2", "api.get_user", user_id={"var": "user_id", "default": "U-1"}), ASSERTION),
@@ -177,7 +178,7 @@ REJECTED_PLANS = {
     ),
     "duplicate_step_id": (
         plan(step("s1", "ui.open_page"), step("s1", "ui.expect_visible", text="Users")),
-        "s1: duplicate step_id",
+        "steps[s1]: duplicate step_id",
     ),
     "bad_step_id": (
         plan(step("step-1", "ui.open_page"), ASSERTION),
@@ -185,27 +186,27 @@ REJECTED_PLANS = {
     ),
     "duplicate_save_as": (
         plan(CREATE_USER, step("s2", "api.list_users", save_as="user_id"), ASSERTION),
-        "s2.save_as: 'user_id' was already saved by s1",
+        "steps[s2].save_as: 'user_id' was already saved by s1",
     ),
     "save_as_on_non_returning_action": (
         plan(step("s1", "ui.smart_click", save_as="result", text="Create"), ASSERTION),
-        "s1.save_as: ui.smart_click does not return a value; remove save_as",
+        "steps[s1].save_as: ui.smart_click does not return a value; remove save_as",
     ),
     "save_as_not_an_identifier": (
         plan(step("s1", "api.list_users", save_as="user-id"), ASSERTION),
-        "s1.save_as: 'user-id' is not a valid variable name",
+        "steps[s1].save_as: 'user-id' is not a valid variable name",
     ),
     "save_as_keyword": (
         plan(step("s1", "api.list_users", save_as="class"), ASSERTION),
-        "s1.save_as: 'class' is a Python keyword",
+        "steps[s1].save_as: 'class' is a Python keyword",
     ),
     "save_as_reserved_fixture": (
         plan(step("s1", "api.list_users", save_as="page"), ASSERTION),
-        "s1.save_as: 'page' is reserved",
+        "steps[s1].save_as: 'page' is reserved",
     ),
     "save_as_reserved_module": (
         plan(step("s1", "api.list_users", save_as="ui_blocks"), ASSERTION),
-        "s1.save_as: 'ui_blocks' is reserved",
+        "steps[s1].save_as: 'ui_blocks' is reserved",
     ),
     "no_assertion_step": (
         plan(step("s1", "ui.open_page"), step("s2", "ui.smart_click", text="Log in")),
@@ -236,6 +237,26 @@ def test_exactly_40_steps_are_accepted():
     steps = [step(f"s{n}", "ui.expect_visible", text="Users") for n in range(1, 41)]
 
     assert len(validate_plan(plan(*steps)).steps) == 40
+
+
+def test_start_defaults_to_logged_in_and_accepts_anonymous():
+    assert validate_plan(plan(ASSERTION)).start == "logged_in"
+    assert validate_plan(plan(ASSERTION, start="anonymous")).start == "anonymous"
+    assert any(line.startswith("start: ") for line in plan_errors(plan(ASSERTION, start="admin")))
+
+
+def test_non_finite_numbers_are_rejected():
+    lines = plan_errors(plan(step("s1", "check.equal", actual=float("inf"), expected=1)))
+
+    assert len(lines) == 1 and lines[0].startswith("steps[s1].args.actual: must be a string, number")
+
+
+def test_plan_errors_names_steps_with_an_invalid_step_id_by_their_raw_id():
+    lines = plan_errors(plan(step("step2", "ui.smart_fill", save_as="class", label="#username", value="admin")))
+
+    assert "steps[step2].args.label: looks like a CSS selector; use the visible text or accessible name of the element" in lines
+    assert any(line.startswith("steps[step2].save_as: 'class' is a Python keyword") for line in lines)
+    assert not any("?" in line for line in lines)
 
 
 # --- plan_errors: retry feedback keyed by step_id ---------------------------------
@@ -269,13 +290,13 @@ def test_plan_errors_falls_back_to_the_index_without_a_step_id():
     assert any(line.startswith("steps[0].args.text: looks like a CSS selector") for line in lines)
 
 
-def test_plan_errors_keeps_custom_messages_one_per_line():
+def test_plan_errors_custom_messages_use_the_same_step_form():
     lines = plan_errors(plan(step("s1", "ui.smart_click", save_as="result", selector="Save")))
 
     assert lines == [
-        "s1.args.selector: unknown argument for ui.smart_click; allowed arguments: text, role, exact, within, force",
-        "s1.args: missing required argument 'text' for ui.smart_click; add it",
-        "s1.save_as: ui.smart_click does not return a value; remove save_as",
+        "steps[s1].args.selector: unknown argument for ui.smart_click; allowed arguments: text, role, exact, within, force",
+        "steps[s1].args: missing required argument 'text' for ui.smart_click; add it",
+        "steps[s1].save_as: ui.smart_click does not return a value; remove save_as",
         "steps: the plan asserts nothing; add at least one ui.expect_* or check.* step",
     ]
 
@@ -290,7 +311,7 @@ def test_plan_errors_handles_top_level_problems():
     lines = plan_errors(plan(ASSERTION, test_id="New User", author="AI"))
 
     assert lines[0].startswith("test_id: 'New User' has the wrong format; use lowercase letters")
-    assert lines[1] == "author: unknown field; remove it. Allowed fields: test_id, requirement_id, title, steps"
+    assert lines[1] == "author: unknown field; remove it. Allowed fields: test_id, requirement_id, title, start, steps"
     assert len(plan_errors("not a plan")) == 1
 
 

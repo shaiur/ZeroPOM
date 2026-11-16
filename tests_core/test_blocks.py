@@ -59,7 +59,10 @@ def test_trap4_hover_menu(logged_in_page, monkeypatch):
     ui_blocks.hover(logged_in_page, "Account")
     ui_blocks.smart_click(logged_in_page, "Profile", role="link")
 
+    ui_blocks.expect_url(logged_in_page, "#profile")
     assert logged_in_page.url.endswith("#profile")
+    with pytest.raises(AssertionError, match="it does not contain '#settings'"):
+        ui_blocks.expect_url(logged_in_page, "#settings", timeout_ms=300)
 
 
 @pytest.mark.ui
@@ -138,6 +141,21 @@ def test_smart_click_falls_back_to_visible_text_for_the_default_role(logged_in_p
     ui_blocks.smart_click(logged_in_page, "Settings")  # a link, not a button
 
     assert logged_in_page.url.endswith("#settings")
+
+
+def test_check_field_equals_reads_dict_fields():
+    user = {"id": "U-1001", "name": "Alice Cohen", "role": "admin"}
+
+    check_blocks.field_equals(user, "role", "admin")
+
+    with pytest.raises(AssertionError) as wrong_value:
+        check_blocks.field_equals(user, "role", "viewer")
+    assert str(wrong_value.value).endswith("field 'role': expected 'viewer' but got 'admin'")
+    with pytest.raises(LookupError) as missing_key:
+        check_blocks.field_equals(user, "email", "alice@example.com")
+    assert str(missing_key.value).endswith("no field 'email'; available fields: id, name, role")
+    with pytest.raises(ValueError, match="cannot read field 'role' from a str"):
+        check_blocks.field_equals("U-1001", "role", "admin")
 
 
 # --- Block paths the demo app cannot reach: small synthetic pages ------------------

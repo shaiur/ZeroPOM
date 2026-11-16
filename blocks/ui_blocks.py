@@ -266,3 +266,12 @@ def expect_table_row(page: Page, row_text: str, present: bool = True) -> None:
         else:
             reason = "no table rows are shown at all (still loading or empty), so absence cannot be confirmed"
         raise AssertionError(f"{reason} after {DEFAULT_TIMEOUT_MS} ms") from None
+
+
+@step_logger
+def expect_url(page: Page, url_part: str, timeout_ms: int = 5000) -> None:
+    """Assert the current page URL contains url_part, e.g. '#profile'"""
+    try:
+        expect(page).to_have_url(re.compile(re.escape(url_part)), timeout=timeout_ms)
+    except AssertionError:
+        raise AssertionError(f"the URL is {page.url!r} after {timeout_ms} ms; it does not contain {url_part!r}") from None

@@ -10,7 +10,16 @@ import keyword
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from blocks.telemetry import FIXTURE_PARAMS
 from engine.catalog import ACTIONS, LOCATOR_PARAMS
@@ -34,6 +43,7 @@ _SELECTOR_RULES = (
     ),
 )
 _USE_VISIBLE_TEXT = "use the visible text or accessible name of the element"
+_NO_STEP_ID = "?"  # placeholder in messages when the step's own step_id is invalid or missing
 
 
 class VarRef(BaseModel):
@@ -44,7 +54,7 @@ class VarRef(BaseModel):
     var: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-ArgValue = VarRef | bool | int | float | str | None
+ArgValue = VarRef | bool | int | FiniteFloat | str | None
 
 
 class TestStep(BaseModel):
@@ -63,12 +73,12 @@ class TestStep(BaseModel):
     @classmethod
     def _args_are_user_facing(cls, args: dict, info: ValidationInfo) -> dict:
         """No templating anywhere; no selectors in locator params."""
-        step_id = info.data.get("step_id", "step")
+        step_id = info.data.get("step_id", _NO_STEP_ID)
         problems = []
         for name, value in args.items():
             if not isinstance(value, str):
                 continue
-            where = f"{step_id}.args.{name}"
+            where = f"steps[{step_id}].args.{name}"
             if _TEMPLATE.search(value):
                 problems.append(
                     f'{where}: templating is not supported; pass {{"var": "<name>"}} as the whole value '
@@ -87,7 +97,7 @@ class TestStep(BaseModel):
     def _save_as_is_a_safe_name(cls, name: str | None, info: ValidationInfo) -> str | None:
         if name is None:
             return name
-        where = f"{info.data.get('step_id', 'step')}.save_as"
+        where = f"steps[{info.data.get('step_id', _NO_STEP_ID)}].save_as"
         if not name.isidentifier():
             raise ValueError(f"{where}: {name!r} is not a valid variable name; use snake_case like 'user_id'")
         if keyword.iskeyword(name):
@@ -107,6 +117,7 @@ class TestOrchestrator(BaseModel):
     test_id: str = Field(pattern=r"^[a-z0-9_]+$")
     requirement_id: str = Field(pattern=r"^REQ-[A-Z0-9-]+$")
     title: str = Field(min_length=1)
+    start: Literal["logged_in", "anonymous"] = "logged_in"  # which page fixture the test starts from
     steps: list[TestStep] = Field(min_length=1, max_length=MAX_STEPS)
 
     @model_validator(mode="after")
@@ -119,15 +130,16 @@ class TestOrchestrator(BaseModel):
 
         for step in self.steps:
             step_id = step.step_id
+            here = f"steps[{step_id}]"
             action = ACTIONS[step.action]
             allowed = [*action["required"], *action["optional"]]
 
             if step_id in seen_ids:
-                problems.append(f"{step_id}: duplicate step_id; number the steps s1, s2, s3, ... without repeats")
+                problems.append(f"{here}: duplicate step_id; number the steps s1, s2, s3, ... without repeats")
             seen_ids.add(step_id)
 
             for name, value in step.args.items():
-                where = f"{step_id}.args.{name}"
+                where = f"{here}.args.{name}"
                 if name in FIXTURE_PARAMS:
                     problems.append(f"{where}: do not pass {name!r}; the runtime injects it, so remove this argument")
                 elif name not in allowed:
@@ -143,14 +155,14 @@ class TestOrchestrator(BaseModel):
 
             for name in action["required"]:
                 if name not in step.args:
-                    problems.append(f"{step_id}.args: missing required argument {name!r} for {step.action}; add it")
+                    problems.append(f"{here}.args: missing required argument {name!r} for {step.action}; add it")
 
             if step.save_as is not None:
                 if not action["returns"]:
-                    problems.append(f"{step_id}.save_as: {step.action} does not return a value; remove save_as")
+                    problems.append(f"{here}.save_as: {step.action} does not return a value; remove save_as")
                 elif step.save_as in saved_by:
                     problems.append(
-                        f"{step_id}.save_as: {step.save_as!r} was already saved by {saved_by[step.save_as]}; "
+                        f"{here}.save_as: {step.save_as!r} was already saved by {saved_by[step.save_as]}; "
                         "use a different name"
                     )
                 else:
@@ -224,11 +236,11 @@ def plan_errors(data: dict) -> list[str]:
     for error in errors:
         loc = error["loc"]
         if error["type"] == "value_error":
-            # Our own validators: one ready-made, step_id-based line per problem.
-            # (A step whose own step_id is invalid is named by its location instead.)
-            fallback = _error_location(loc[:2], data) + "."
+            # Our own validators: one ready-made 'steps[<step_id>]...' line per problem.
+            # (A step whose own step_id is invalid is named by its raw id or index instead.)
+            placeholder = f"steps[{_NO_STEP_ID}]"
             lines.extend(
-                fallback + line.removeprefix("step.") if line.startswith("step.") else line
+                _error_location(loc[:2], data) + line.removeprefix(placeholder) if line.startswith(placeholder) else line
                 for line in str(error["ctx"]["error"]).splitlines()
             )
         elif len(loc) > 4 and loc[0] == "steps" and loc[2] == "args":
