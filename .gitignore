@@ -5,3 +5,7 @@ venv/
 test-results/
 allure-results/
 allure-report/
+
+# Secrets and staging (never committed)
+.env
+candidates/
