@@ -120,3 +120,21 @@ def test_api_cart_resolves_product_by_name(api):
     check_blocks.equal(len(items), 1)
     check_blocks.equal(items[0]["name"], "Wireless Mouse")
     check_blocks.equal(items[0]["quantity"], 2)
+
+
+@pytest.mark.api
+def test_api_failure_names_method_path_status_and_body(api):
+    with pytest.raises(AssertionError) as error:
+        api_blocks.get_user(api, "U-9999")
+
+    assert str(error.value) == (
+        "api.get_user(user_id='U-9999'): GET /api/users/U-9999 returned 404: " '{"detail":"User not found"}'
+    )
+
+
+@pytest.mark.ui
+def test_smart_click_falls_back_to_visible_text_for_the_default_role(logged_in_page):
+    ui_blocks.hover(logged_in_page, "Account")
+    ui_blocks.smart_click(logged_in_page, "Settings")  # a link, not a button
+
+    assert logged_in_page.url.endswith("#settings")
