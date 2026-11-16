@@ -1,0 +1,121 @@
+"""Root conftest: every fixture for tests_core/ and generated_tests/ lives here.
+
+Generated tests contain no setup code; they only request these fixtures.
+"""
+
+import json
+import socket
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+import uvicorn
+
+from demo_app.server import VALID_PASSWORD, VALID_USERNAME, app
+
+SERVER_START_TIMEOUT_S = 10
+READY_SCRIPT = "document.body.dataset.ready === 'true'"
+
+
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def post_json(url: str, payload: dict | None = None) -> dict:
+    """POST a JSON body with the standard library and return the decoded response."""
+    data = json.dumps(payload or {}).encode()
+    request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read())
+
+
+def wait_until_healthy(base_url: str, timeout_s: float) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"{base_url}/api/health", timeout=1) as response:
+                if response.status == 200:
+                    return True
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(0.1)
+    return False
+
+
+@pytest.fixture(scope="session")
+def app_server():
+    """Run the demo app with uvicorn in a background thread; yield its base URL."""
+    port = find_free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    url = f"http://127.0.0.1:{port}"
+    if not wait_until_healthy(url, SERVER_START_TIMEOUT_S):
+        server.should_exit = True
+        thread.join(timeout=5)
+        pytest.fail(f"Demo app did not become healthy at {url} within {SERVER_START_TIMEOUT_S}s")
+
+    yield url
+
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.fixture(scope="session")
+def base_url(app_server):
+    """Override pytest-playwright's base_url so page.goto('/') hits the demo app."""
+    return app_server
+
+
+@pytest.fixture(scope="session")
+def browser_context_args(browser_context_args):
+    return {**browser_context_args, "viewport": {"width": 1280, "height": 800}}
+
+
+@pytest.fixture(autouse=True)
+def reset_app_state(app_server):
+    """Restore seed data before every test for full isolation."""
+    post_json(f"{app_server}/api/reset")
+
+
+@pytest.fixture
+def auth_token(app_server) -> str:
+    """A fresh bearer token for the admin account."""
+    body = post_json(f"{app_server}/api/login", {"username": VALID_USERNAME, "password": VALID_PASSWORD})
+    return body["token"]
+
+
+@pytest.fixture
+def api(playwright, app_server, auth_token):
+    """Playwright APIRequestContext with the Authorization header already set."""
+    context = playwright.request.new_context(
+        base_url=app_server,
+        extra_http_headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    yield context
+    context.dispose()
+
+
+@pytest.fixture
+def app_page(page):
+    """The app loaded at '/', cookie overlay still in place, not logged in."""
+    page.goto("/")
+    page.wait_for_function(READY_SCRIPT)
+    return page
+
+
+@pytest.fixture
+def logged_in_page(page, auth_token):
+    """The app loaded at '/', logged in via localStorage, cookies already accepted."""
+    page.add_init_script(
+        f"localStorage.setItem('zeropom_token', {json.dumps(auth_token)});"
+        "localStorage.setItem('zeropom_cookies_accepted', 'true');"
+    )
+    page.goto("/")
+    page.wait_for_function(READY_SCRIPT)
+    return page

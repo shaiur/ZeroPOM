@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZeroPOM Demo Shop</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; color: #1f2933; background: #f5f7fa; }
+    header { display: flex; align-items: center; gap: 1.5rem; padding: 0.75rem 1.5rem; background: #243b53; color: #fff; }
+    header h1 { margin: 0; font-size: 1.25rem; flex: 1; }
+    main { max-width: 960px; margin: 0 auto; padding: 1rem 1.5rem 4rem; }
+    section { background: #fff; border-radius: 8px; padding: 1rem 1.25rem; margin-top: 1rem; }
+    label { display: block; font-weight: 600; margin-top: 0.5rem; }
+    input, select { padding: 0.4rem; font-size: 1rem; }
+    button { padding: 0.4rem 0.8rem; font-size: 1rem; cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: 0.5; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; }
+    th, td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #d9e2ec; }
+    .error { color: #b00020; }
+
+    /* Trap 4: hover-only account menu (CSS :hover, no click handler). */
+    .account-menu { position: relative; }
+    .account-menu ul { display: none; position: absolute; right: 0; top: 100%; margin: 0; padding: 0.25rem 0;
+                       list-style: none; background: #fff; border: 1px solid #bcccdc; min-width: 140px; z-index: 10; }
+    .account-menu:hover ul { display: block; }
+    .account-menu li a, .account-menu li button { display: block; width: 100%; padding: 0.4rem 0.8rem; text-align: left;
+                                                  color: #1f2933; text-decoration: none; background: none; border: 0; }
+
+    .product-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 1rem;
+                    list-style: none; padding: 0; }
+    .product-card { border: 1px solid #d9e2ec; border-radius: 6px; padding: 0.75rem; }
+    .product-card h3 { margin: 0 0 0.25rem; font-size: 1rem; }
+
+    /* Trap 1: full-screen overlay that intercepts pointer events. */
+    .overlay { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center;
+               background: rgba(16, 42, 67, 0.6); }
+    .overlay[hidden] { display: none; }
+    .overlay-dialog { background: #fff; padding: 1.5rem; border-radius: 8px; max-width: 360px; }
+
+    /* Trap 6: transient toast. */
+    .toast { position: fixed; bottom: 1.5rem; right: 1.5rem; background: #243b53; color: #fff;
+             padding: 0.75rem 1rem; border-radius: 6px; }
+    .toast:empty { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ZeroPOM Demo Shop</h1>
+    <span id="cart-badge">Cart (0)</span>
+    <nav class="account-menu" aria-label="Account">
+      <button type="button" aria-haspopup="true">Account</button>
+      <ul>
+        <li><a href="#profile">Profile</a></li>
+        <li><a href="#settings">Settings</a></li>
+        <li><button type="button" id="logout-button">Log out</button></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main>
+    <section aria-labelledby="login-heading">
+      <h2 id="login-heading">Log in</h2>
+      <form id="login-form">
+        <label for="username">Username</label>
+        <input id="username" name="username" autocomplete="username">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password">
+        <p><button type="submit">Log in</button></p>
+        <p id="login-error" class="error" role="alert" hidden></p>
+      </form>
+      <p id="welcome" hidden>Welcome, admin</p>
+    </section>
+
+    <section aria-labelledby="users-heading">
+      <h2 id="users-heading">Users</h2>
+      <label for="user-search">Search users</label>
+      <input id="user-search" type="search">
+
+      <form id="create-user-form" aria-labelledby="create-user-heading">
+        <h3 id="create-user-heading">Create user</h3>
+        <label for="new-user-name">Name</label>
+        <input id="new-user-name" name="name">
+        <label for="new-user-email">Email</label>
+        <input id="new-user-email" name="email" type="email">
+        <label for="new-user-role">Role</label>
+        <select id="new-user-role" name="role">
+          <option value="viewer">Viewer</option>
+          <option value="editor">Editor</option>
+          <option value="admin">Admin</option>
+        </select>
+        <!-- Trap 5: disabled until Name and Email are both filled. -->
+        <p><button type="submit" id="create-user-button" disabled>Create</button></p>
+      </form>
+
+      <p id="users-message" hidden></p>
+      <table aria-labelledby="users-heading">
+        <thead>
+          <tr><th scope="col">ID</th><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Actions</th></tr>
+        </thead>
+        <tbody id="users-body"></tbody>
+      </table>
+    </section>
+
+    <section aria-labelledby="products-heading">
+      <h2 id="products-heading">Products</h2>
+      <ul id="product-list" class="product-grid"></ul>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Visible by default; hidden on load only if consent is already stored. -->
+  <div id="cookie-overlay" class="overlay">
+    <div class="overlay-dialog" role="dialog" aria-modal="true" aria-labelledby="cookie-heading">
+      <h2 id="cookie-heading">We use cookies</h2>
+      <p>This demo stores a few things in your browser.</p>
+      <button type="button" id="accept-cookies">Accept cookies</button>
+    </div>
+  </div>
+
+  <script>
+    const TOKEN_KEY = "zeropom_token";
+    const COOKIES_KEY = "zeropom_cookies_accepted";
+    const TOAST_MS = 3000;
+
+    let allUsers = [];
+    let toastTimer = null;
+
+    const $ = (id) => document.getElementById(id);
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    function getToken() {
+      return localStorage.getItem(TOKEN_KEY);
+    }
+
+    // fetch wrapper: JSON body + bearer token when logged in.
+    async function api(path, options = {}) {
+      const headers = { "Content-Type": "application/json" };
+      const token = getToken();
+      if (token) headers.Authorization = "Bearer " + token;
+      return fetch(path, { ...options, headers });
+    }
+
+    function showToast(message) {
+      $("toast").textContent = message;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { $("toast").textContent = ""; }, TOAST_MS);
+    }
+
+    // --- Cookie overlay (trap 1) ---
+    function initCookieOverlay() {
+      if (localStorage.getItem(COOKIES_KEY)) $("cookie-overlay").hidden = true;
+      $("accept-cookies").addEventListener("click", () => {
+        localStorage.setItem(COOKIES_KEY, "true");
+        $("cookie-overlay").hidden = true;
+      });
+    }
+
+    // --- Login ---
+    function renderAuthState() {
+      const loggedIn = Boolean(getToken());
+      $("login-form").hidden = loggedIn;
+      $("welcome").hidden = !loggedIn;
+    }
+
+    async function handleLogin(event) {
+      event.preventDefault();
+      $("login-error").hidden = true;
+      const response = await api("/api/login", {
+        method: "POST",
+        body: JSON.stringify({ username: $("username").value, password: $("password").value }),
+      });
+      if (!response.ok) {
+        $("login-error").textContent = "Invalid username or password";
+        $("login-error").hidden = false;
+        return;
+      }
+      localStorage.setItem(TOKEN_KEY, (await response.json()).token);
+      $("login-form").reset();
+      onLoggedIn();
+    }
+
+    function handleLogout() {
+      localStorage.removeItem(TOKEN_KEY);
+      allUsers = [];
+      renderUsers();
+      renderCartBadge(0);
+      renderAuthState();
+    }
+
+    function onLoggedIn() {
+      renderAuthState();
+      loadUsers();
+      loadCart();
+    }
+
+    // Token rejected by the server (e.g. server restarted): drop it.
+    function handleUnauthorized() {
+      handleLogout();
+      showToast("Please log in first");
+    }
+
+    // --- Users (trap 3: async, unordered rows with icon-only actions) ---
+    function setUsersMessage(text) {
+      $("users-message").textContent = text;
+      $("users-message").hidden = !text;
+    }
+
+    async function loadUsers() {
+      setUsersMessage("Loading…");
+      $("users-body").replaceChildren();
+      await sleep(500 + Math.random() * 500);
+      const response = await api("/api/users");
+      if (response.status === 401) return handleUnauthorized();
+      allUsers = shuffle(await response.json());
+      setUsersMessage("");
+      renderUsers();
+    }
+
+    function shuffle(items) {
+      const copy = [...items];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    }
+
+    function renderUsers() {
+      const query = $("user-search").value.trim().toLowerCase();
+      const visible = allUsers.filter((u) =>
+        [u.name, u.email, u.role].some((field) => field.toLowerCase().includes(query)));
+      $("users-body").replaceChildren(...visible.map(userRow));
+    }
+
+    function userRow(user) {
+      const row = document.createElement("tr");
+      for (const value of [user.id, user.name, user.email, user.role]) {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        row.append(cell);
+      }
+      const actions = document.createElement("td");
+      actions.append(
+        iconButton("Edit", "✏️", () => showToast("Editing is not available in this demo")),
+        iconButton("Delete", "🗑️", () => deleteUser(user)),
+      );
+      row.append(actions);
+      return row;
+    }
+
+    function iconButton(label, icon, onClick) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("aria-label", label);
+      button.innerHTML = `<span aria-hidden="true">${icon}</span>`;
+      button.addEventListener("click", onClick);
+      return button;
+    }
+
+    async function deleteUser(user) {
+      const response = await api("/api/users/" + encodeURIComponent(user.id), { method: "DELETE" });
+      if (response.status === 401) return handleUnauthorized();
+      showToast("User deleted");
+      loadUsers();
+    }
+
+    function updateCreateButton() {
+      const filled = $("new-user-name").value.trim() && $("new-user-email").value.trim();
+      $("create-user-button").disabled = !filled;
+    }
+
+    async function handleCreateUser(event) {
+      event.preventDefault();
+      const response = await api("/api/users", {
+        method: "POST",
+        body: JSON.stringify({
+          name: $("new-user-name").value.trim(),
+          email: $("new-user-email").value.trim(),
+          role: $("new-user-role").value,
+        }),
+      });
+      if (response.status === 401) return handleUnauthorized();
+      $("create-user-form").reset();
+      updateCreateButton();
+      showToast("User created");
+      loadUsers();
+    }
+
+    // --- Products and cart (trap 2: many identical "Add to cart" buttons) ---
+    async function loadProducts() {
+      const response = await api("/api/products");
+      const products = await response.json();
+      $("product-list").replaceChildren(...products.map(productCard));
+    }
+
+    function productCard(product) {
+      const card = document.createElement("li");
+      card.className = "product-card";
+      card.innerHTML = `<h3></h3><p></p><button type="button">Add to cart</button>`;
+      card.querySelector("h3").textContent = product.name;
+      card.querySelector("p").textContent = "$" + product.price.toFixed(2);
+      card.querySelector("button").addEventListener("click", () => addToCart(product));
+      return card;
+    }
+
+    async function addToCart(product) {
+      const response = await api("/api/cart", {
+        method: "POST",
+        body: JSON.stringify({ product_id: product.id, quantity: 1 }),
+      });
+      if (response.status === 401) return handleUnauthorized();
+      renderCartBadge(countItems(await response.json()));
+      showToast(product.name + " added to cart");
+    }
+
+    async function loadCart() {
+      const response = await api("/api/cart");
+      if (response.status === 401) return handleUnauthorized();
+      renderCartBadge(countItems(await response.json()));
+    }
+
+    function countItems(cart) {
+      return cart.items.reduce((sum, item) => sum + item.quantity, 0);
+    }
+
+    function renderCartBadge(count) {
+      $("cart-badge").textContent = `Cart (${count})`;
+    }
+
+    // --- Startup ---
+    async function init() {
+      initCookieOverlay();
+      $("login-form").addEventListener("submit", handleLogin);
+      $("logout-button").addEventListener("click", handleLogout);
+      $("user-search").addEventListener("input", renderUsers);
+      $("new-user-name").addEventListener("input", updateCreateButton);
+      $("new-user-email").addEventListener("input", updateCreateButton);
+      $("create-user-form").addEventListener("submit", handleCreateUser);
+
+      renderAuthState();
+      if (getToken()) {
+        loadUsers();
+        loadCart();
+      } else {
+        setUsersMessage("Log in to see users.");
+      }
+      await loadProducts();
+      // Readiness signal for test fixtures (users keep loading in the background).
+      document.body.dataset.ready = "true";
+    }
+
+    init();
+  </script>
+</body>
+</html>

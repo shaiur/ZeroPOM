@@ -1,0 +1,8 @@
+pytest>=8.0
+pytest-playwright>=0.5
+playwright>=1.44
+pydantic>=2.6
+fastapi>=0.110
+uvicorn>=0.29
+allure-pytest>=2.13
+anthropic>=0.40
