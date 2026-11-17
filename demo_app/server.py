@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from demo_app.mutants import ALLOW_ENV, MUTANTS
+from demo_app.ui_changes import UI_CHANGES
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -40,6 +41,7 @@ products: dict[str, dict] = {}
 cart: dict[str, int] = {}  # product_id -> quantity
 next_user_number = 0
 active_mutant: str | None = None  # a deliberate bug for mutation testing; see demo_app/mutants.py
+active_ui_change: str | None = None  # an intentional UI change for healing demos; see demo_app/ui_changes.py
 
 # Issued tokens survive /api/reset on purpose, so a test can reset mid-test
 # without losing its authenticated session.
@@ -47,7 +49,7 @@ tokens: set[str] = set()
 
 
 def reset_state() -> None:
-    global next_user_number, active_mutant
+    global next_user_number, active_mutant, active_ui_change
     users.clear()
     users.update({u["id"]: copy.deepcopy(u) for u in SEED_USERS})
     products.clear()
@@ -55,6 +57,7 @@ def reset_state() -> None:
     cart.clear()
     next_user_number = 1001 + len(SEED_USERS)
     active_mutant = None
+    active_ui_change = None
 
 
 reset_state()
@@ -78,6 +81,10 @@ class CartAdd(BaseModel):
 
 class MutationSwitch(BaseModel):
     mutant: str | None
+
+
+class UiChangeSwitch(BaseModel):
+    ui_change: str | None
 
 
 def mutations_allowed() -> bool:
@@ -197,7 +204,7 @@ def clear_cart() -> dict:
     return cart_view()
 
 
-# --- Mutation switch (test-only) ----------------------------------------------------
+# --- Mutation and UI-change switches (test-only) --------------------------------------
 # The routes are registered only when ZEROPOM_ALLOW_MUTATIONS=1 at import time, and each
 # request checks the variable again, so turning it off later also answers 404.
 
@@ -221,9 +228,25 @@ def set_mutation(body: MutationSwitch) -> dict:
     return {"mutant": active_mutant}
 
 
+def get_ui_change() -> dict:
+    _require_mutations_allowed()
+    return {"ui_change": active_ui_change}
+
+
+def set_ui_change(body: UiChangeSwitch) -> dict:
+    global active_ui_change
+    _require_mutations_allowed()
+    if body.ui_change is not None and body.ui_change not in UI_CHANGES:
+        raise HTTPException(status_code=400, detail=f"unknown UI change; known: {', '.join(UI_CHANGES)}")
+    active_ui_change = body.ui_change
+    return {"ui_change": active_ui_change}
+
+
 if mutations_allowed():
     app.add_api_route("/api/_mutation", get_mutation, methods=["GET"], include_in_schema=False)
     app.add_api_route("/api/_mutation", set_mutation, methods=["POST"], include_in_schema=False)
+    app.add_api_route("/api/_ui_change", get_ui_change, methods=["GET"], include_in_schema=False)
+    app.add_api_route("/api/_ui_change", set_ui_change, methods=["POST"], include_in_schema=False)
 
 
 if __name__ == "__main__":

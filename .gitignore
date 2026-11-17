@@ -15,3 +15,6 @@ candidates/
 
 # Mutation check scratch folders (removed after each run)
 .mutation_*/
+
+# Healing agent scratch folders (removed after each run)
+.healing_*/

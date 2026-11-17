@@ -2,6 +2,9 @@
 
 Generated tests contain no setup code; they only request these fixtures. They are not part of the
 repository: pytest_sessionstart rebuilds .zeropom_cache/ from plans/*.json at the start of every session.
+
+With env ZEROPOM_CAPTURE_FAILURES=<dir>, every failing plan-based test also leaves a structured
+failure record in <dir>/<test_id>.json for the healing agent (see engine/failure_capture.py).
 """
 
 import json
@@ -17,12 +20,14 @@ import pytest
 import uvicorn
 
 from demo_app.mutants import ALLOW_ENV, MUTANT_ENV, MUTANTS
+from demo_app.ui_changes import UI_CHANGE_ENV, UI_CHANGES
 
 # The mutation switch routes are registered at import time, so allow them before the import.
 os.environ[ALLOW_ENV] = "1"
 
 from agents.llm import setting  # noqa: E402
 from demo_app.server import VALID_PASSWORD, VALID_USERNAME, app  # noqa: E402
+from engine.failure_capture import CAPTURE_ENV, capture_failure  # noqa: E402
 from engine.transpiler import CACHE_DIR, PLANS_DIR, build_cache  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -52,6 +57,20 @@ def pytest_sessionstart(session):
         lines = [f"{name}: {line}" for name, errors in problems.items() for line in errors]
         header = f"{len(problems)} plan(s) cannot be transpiled; no test is run until they are fixed:"
         raise pytest.UsageError("\n".join([header, *lines]))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """With ZEROPOM_CAPTURE_FAILURES=<dir>, write a failure record for each failing plan-based test.
+
+    Runs before fixture teardown for the call phase, so the page is still open for its ARIA snapshot.
+    Without the variable this hook changes nothing.
+    """
+    report = yield
+    folder = os.environ.get(CAPTURE_ENV)
+    if folder and report.failed:
+        capture_failure(item, call, report, folder)
+    return report
 
 
 def bound_socket() -> socket.socket:
@@ -142,12 +161,23 @@ def active_mutant() -> str | None:
     return name
 
 
+@pytest.fixture(scope="session")
+def active_ui_change() -> str | None:
+    """The intentional UI change named by env ZEROPOM_UI_CHANGE for this whole run (None: the normal UI)."""
+    name = os.environ.get(UI_CHANGE_ENV) or None
+    if name is not None and name not in UI_CHANGES:
+        pytest.fail(f"{UI_CHANGE_ENV}={name!r} is not a UI change; known: {', '.join(UI_CHANGES)}")
+    return name
+
+
 @pytest.fixture(autouse=True)
-def reset_app_state(app_server, active_mutant):
-    """Restore seed data before every test for full isolation; then switch on the run's mutant, if any."""
+def reset_app_state(app_server, active_mutant, active_ui_change):
+    """Restore seed data before every test for full isolation; then switch on the run's mutant and UI change."""
     post_json(f"{app_server}/api/reset")
     if active_mutant is not None:
         post_json(f"{app_server}/api/_mutation", {"mutant": active_mutant})
+    if active_ui_change is not None:
+        post_json(f"{app_server}/api/_ui_change", {"ui_change": active_ui_change})
 
 
 @pytest.fixture

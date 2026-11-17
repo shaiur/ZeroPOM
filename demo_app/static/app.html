@@ -350,9 +350,27 @@
       }
     }
 
+    // --- UI change switch (test-only): an intentional UI change, see demo_app/ui_changes.py ---
+    const UI_CHANGES = {
+      search_label_renamed: () => { document.querySelector('label[for="user-search"]').textContent = "Filter users"; },
+      create_button_renamed: () => { $("create-user-button").textContent = "Add user"; },
+    };
+
+    async function applyUiChange() {
+      try {
+        const response = await fetch("/api/_ui_change");
+        if (!response.ok) return;
+        const change = UI_CHANGES[(await response.json()).ui_change];
+        if (change) change();
+      } catch (error) {
+        // no switch: the normal UI
+      }
+    }
+
     // --- Startup ---
     async function init() {
       await loadMutant();
+      await applyUiChange();
       initCookieOverlay();
       $("login-form").addEventListener("submit", handleLogin);
       $("logout-button").addEventListener("click", handleLogout);
