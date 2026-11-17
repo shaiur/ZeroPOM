@@ -1,0 +1,13 @@
+Running 1 plan-based test(s) (scenario delete_user_noop) ...
+1 failure record(s)
+delete_user_from_table: AUTO-REJECTED (unsafe_patch) by the patch policy; no prompt:
+    - s3: changes present of ui.expect_table_row (False -> True)
+Healing summary (scenario delete_user_noop): 1 test(s) run, 1 failure(s)
+  unsafe_patch auto_rejected: 1
+
+Validation of the same patch, as if the policy had let it through:
+  OK   schema: plan_errors is empty
+  OK   guard: transpiles and passes the guard
+  OK   run: the healed test passes under delete_user_noop
+  FAIL mutation verdict: fails_on_healthy (healthy app) vs strong for the original plan (healthy app): worse
+-> unsafe_patch

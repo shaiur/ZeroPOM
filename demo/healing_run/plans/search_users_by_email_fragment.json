@@ -1,0 +1,31 @@
+{
+  "test_id": "search_users_by_email_fragment",
+  "requirement_id": "REQ-USERS-04",
+  "title": "Searching by part of an email address finds the user",
+  "start": "logged_in",
+  "steps": [
+    {
+      "step_id": "s1",
+      "action": "ui.smart_fill",
+      "args": {
+        "label": "Filter users",
+        "value": "bob@"
+      }
+    },
+    {
+      "step_id": "s2",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Bob Levi"
+      }
+    },
+    {
+      "step_id": "s3",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Alice Cohen",
+        "present": false
+      }
+    }
+  ]
+}

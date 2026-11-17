@@ -1,0 +1,45 @@
+{
+  "test_id": "api_user_visible_in_table",
+  "requirement_id": "REQ-USERS-01",
+  "title": "A user created via the API appears in the users table",
+  "start": "logged_in",
+  "steps": [
+    {
+      "step_id": "s1",
+      "action": "api.create_user",
+      "args": {
+        "name": "Dana Levi",
+        "email": "dana.levi@example.com"
+      },
+      "save_as": "user_id"
+    },
+    {
+      "step_id": "s2",
+      "action": "ui.open_page",
+      "args": {
+        "path": "/"
+      }
+    },
+    {
+      "step_id": "s3",
+      "action": "ui.read_table_cell",
+      "args": {
+        "row_text": "Dana Levi",
+        "column": "ID"
+      },
+      "save_as": "shown_id"
+    },
+    {
+      "step_id": "s4",
+      "action": "check.equal",
+      "args": {
+        "actual": {
+          "var": "shown_id"
+        },
+        "expected": {
+          "var": "user_id"
+        }
+      }
+    }
+  ]
+}

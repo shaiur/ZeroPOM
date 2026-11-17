@@ -1130,6 +1130,10 @@ def cli_runs(tmp_path: Path, monkeypatch) -> dict:
 
     monkeypatch.setattr(run_round2, "prepare", lambda: {})  # the real round would rebuild demo/round2/
     monkeypatch.setattr(run_round2, "run_round", lambda paths: 0)
+    from demo import run_healing_demo
+
+    monkeypatch.setattr(run_healing_demo, "prepare", lambda: {})  # the real demo would rebuild demo/healing_run/
+    monkeypatch.setattr(run_healing_demo, "run_demo", lambda paths: 0)
     return {
         "generator": lambda: generator_agent.main(["--prd", str(PRD_PATH), "--req", "REQ-NOPE-99"]),  # unknown id: stops early
         "review gate": lambda: review_gate.main(["--decisions", str(nothing), "--candidates", str(tmp_path / "c"),
@@ -1137,18 +1141,19 @@ def cli_runs(tmp_path: Path, monkeypatch) -> dict:
         "reflection": lambda: reflection_agent.main(["--reject", "--feedback", str(tmp_path / "f.jsonl"), "--skill", str(skill),
                                                      "--reports", str(tmp_path / "reports")]),  # fmt: skip
         "round 2": run_round2.main,
+        "healing demo": run_healing_demo.main,
         "healing": lambda: healing_agent.main(["--only", "no_such_test", "--feedback", str(tmp_path / "f.jsonl")]),  # unknown id: stops early
     }
 
 
-@pytest.mark.parametrize("cli", ["generator", "review gate", "reflection", "round 2", "healing"])
+@pytest.mark.parametrize("cli", ["generator", "review gate", "reflection", "round 2", "healing", "healing demo"])
 @pytest.mark.parametrize("backend", ["mock", "openrouter"])
 def test_every_agent_cli_prints_the_backend_line_to_stderr_first(cli, backend, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ZEROPOM_LLM", backend)
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
     monkeypatch.setenv("ZEROPOM_LLM_MODEL", "vendor/model-x")
-    # The round-2 runner always forces the mock backend, whatever the environment says.
-    expected = "LLM backend: mock" if cli == "round 2" or backend == "mock" else "LLM backend: openrouter (model vendor/model-x)"
+    # The demo runners always force the mock backend, whatever the environment says.
+    expected = "LLM backend: mock" if cli in ("round 2", "healing demo") or backend == "mock" else "LLM backend: openrouter (model vendor/model-x)"
 
     cli_runs(tmp_path, monkeypatch)[cli]()
 

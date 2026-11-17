@@ -1,0 +1,11 @@
+Running 2 plan-based test(s) (scenario delete_user_noop) ...
+2 failure record(s)
+delete_user_confirmation: PRODUCT BUG; no patch, plan unchanged -> demo/healing_run/reports/healing/delete_user_confirmation_bug_report.md
+delete_user_from_table: PRODUCT BUG; no patch, plan unchanged -> demo/healing_run/reports/healing/delete_user_from_table_bug_report.md
+Healing summary (scenario delete_user_noop): 2 test(s) run, 2 failure(s)
+  product_bug: 2
+Files written:
+  demo/healing_run/reports/healing/delete_user_confirmation_bug_report.md
+  demo/healing_run/reports/healing/delete_user_from_table_bug_report.md
+plans/ hash before: 015a268160cd025e7131259cc485043c2722ec266c7fa3e92cac9b7990523ff1
+plans/ hash after:  015a268160cd025e7131259cc485043c2722ec266c7fa3e92cac9b7990523ff1 -> UNCHANGED

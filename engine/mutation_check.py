@@ -117,12 +117,16 @@ def run_mutation_check(
     try:
         copy = scratch / test_file.name
         shutil.copyfile(test_file, copy)
-        healthy = _run_pytest(copy, None, scratch, env)
+
+        def run_one(mutant):  # the plain 3-argument call unless overrides were given (stand-ins in tests rely on it)
+            return _run_pytest(copy, mutant, scratch) if env is None else _run_pytest(copy, mutant, scratch, env)
+
+        healthy = run_one(None)
         healthy_passed = _outcome(healthy, "healthy app")
         killed, survived = [], []
         if healthy_passed and relevant:
             with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-                runs = list(pool.map(lambda name: _run_pytest(copy, name, scratch, env), relevant))
+                runs = list(pool.map(run_one, relevant))
             for name, run in zip(relevant, runs):
                 (survived if _outcome(run, f"mutant {name}") else killed).append(name)
     finally:

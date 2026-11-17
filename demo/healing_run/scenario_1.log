@@ -1,0 +1,106 @@
+Running 17 plan-based test(s) (scenario search_label_renamed) ...
+3 failure record(s)
+=== Healing proposal: search_users_by_email_fragment [REQ-USERS-04] (scenario search_label_renamed)
+Failing step: s1 ui.smart_fill (phase call)
+Error: LookupError: ui.smart_fill(label='Search users', value='bob@'): nothing visible matches label 'Search users' after 5000 ms
+Classification: ui_change
+Reason: The search field was renamed: the users section now shows a searchbox labelled "Filter users" where the test expects "Search users". The field and its behaviour are the same, so only the label text in the plan is outdated.
+Evidence: ARIA snapshot: searchbox "Filter users"; error: nothing visible matches label 'Search users'
+--- Plan diff (JSON)
+--- plans/search_users_by_email_fragment.json
++++ plans/search_users_by_email_fragment.json (healed)
+@@ -8,7 +8,7 @@
+       "step_id": "s1",
+       "action": "ui.smart_fill",
+       "args": {
+-        "label": "Search users",
++        "label": "Filter users",
+         "value": "bob@"
+       }
+     },
+--- Step diff
+  ~ s1: args: {'label': 'Search users', 'value': 'bob@'} -> {'label': 'Filter users', 'value': 'bob@'}
+--- Assertion changes
+  none
+--- Validation
+  OK   schema: plan_errors is empty
+  OK   guard: transpiles and passes the guard
+  OK   run: the healed test passes under search_label_renamed
+  OK   mutation verdict: strong (with search_label_renamed app) vs strong for the original plan (healthy app): not worse
+UI changed. Approve fix? (y/n) y (--approve)
+search_users_by_email_fragment: APPROVED -> demo/healing_run/plans/search_users_by_email_fragment.json (the only file written)
+=== Healing proposal: search_users_by_name_filters_table [REQ-USERS-04] (scenario search_label_renamed)
+Failing step: s1 ui.smart_fill (phase call)
+Error: LookupError: ui.smart_fill(label='Search users', value='Alice'): nothing visible matches label 'Search users' after 5000 ms
+Classification: ui_change
+Reason: The search field was renamed: the users section now shows a searchbox labelled "Filter users" where the test expects "Search users". The field and its behaviour are the same, so only the label text in the plan is outdated.
+Evidence: ARIA snapshot: searchbox "Filter users"; error: nothing visible matches label 'Search users'
+--- Plan diff (JSON)
+--- plans/search_users_by_name_filters_table.json
++++ plans/search_users_by_name_filters_table.json (healed)
+@@ -8,7 +8,7 @@
+       "step_id": "s1",
+       "action": "ui.smart_fill",
+       "args": {
+-        "label": "Search users",
++        "label": "Filter users",
+         "value": "Alice"
+       }
+     },
+--- Step diff
+  ~ s1: args: {'label': 'Search users', 'value': 'Alice'} -> {'label': 'Filter users', 'value': 'Alice'}
+--- Assertion changes
+  none
+--- Validation
+  OK   schema: plan_errors is empty
+  OK   guard: transpiles and passes the guard
+  OK   run: the healed test passes under search_label_renamed
+  OK   mutation verdict: strong (with search_label_renamed app) vs strong for the original plan (healthy app): not worse
+UI changed. Approve fix? (y/n) y (--approve)
+search_users_by_name_filters_table: APPROVED -> demo/healing_run/plans/search_users_by_name_filters_table.json (the only file written)
+=== Healing proposal: search_users_clear_restores_rows [REQ-USERS-04] (scenario search_label_renamed)
+Failing step: s1 ui.smart_fill (phase call)
+Error: LookupError: ui.smart_fill(label='Search users', value='Bob'): nothing visible matches label 'Search users' after 5000 ms
+Classification: ui_change
+Reason: The search field was renamed: the users section now shows a searchbox labelled "Filter users" where the test expects "Search users". The field and its behaviour are the same, so only the label text in the plan is outdated.
+Evidence: ARIA snapshot: searchbox "Filter users"; error: nothing visible matches label 'Search users'
+--- Plan diff (JSON)
+--- plans/search_users_clear_restores_rows.json
++++ plans/search_users_clear_restores_rows.json (healed)
+@@ -8,7 +8,7 @@
+       "step_id": "s1",
+       "action": "ui.smart_fill",
+       "args": {
+-        "label": "Search users",
++        "label": "Filter users",
+         "value": "Bob"
+       }
+     },
+@@ -24,7 +24,7 @@
+       "step_id": "s3",
+       "action": "ui.smart_fill",
+       "args": {
+-        "label": "Search users",
++        "label": "Filter users",
+         "value": ""
+       }
+     },
+--- Step diff
+  ~ s1: args: {'label': 'Search users', 'value': 'Bob'} -> {'label': 'Filter users', 'value': 'Bob'}
+  ~ s3: args: {'label': 'Search users', 'value': ''} -> {'label': 'Filter users', 'value': ''}
+--- Assertion changes
+  none
+--- Validation
+  OK   schema: plan_errors is empty
+  OK   guard: transpiles and passes the guard
+  OK   run: the healed test passes under search_label_renamed
+  OK   mutation verdict: strong (with search_label_renamed app) vs strong for the original plan (healthy app): not worse
+UI changed. Approve fix? (y/n) y (--approve)
+search_users_clear_restores_rows: APPROVED -> demo/healing_run/plans/search_users_clear_restores_rows.json (the only file written)
+Healing summary (scenario search_label_renamed): 17 test(s) run, 3 failure(s)
+  ui_change approved: 3
+Files written:
+  demo/healing_run/plans/search_users_by_email_fragment.json
+  demo/healing_run/plans/search_users_by_name_filters_table.json
+  demo/healing_run/plans/search_users_clear_restores_rows.json
+Re-run with search_label_renamed: 17 plan(s), 0 failure(s) -> GREEN
