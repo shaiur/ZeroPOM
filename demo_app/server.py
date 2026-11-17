@@ -192,7 +192,8 @@ def add_to_cart(body: CartAdd) -> dict:
 
 @app.delete("/api/cart", dependencies=auth)
 def clear_cart() -> dict:
-    cart.clear()
+    if not mutant_is("cart_clear_ignored"):
+        cart.clear()
     return cart_view()
 
 

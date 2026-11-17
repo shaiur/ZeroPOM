@@ -73,6 +73,9 @@ def run_round(paths: dict) -> int:
 
 def main() -> int:
     os.environ["ZEROPOM_LLM"] = "mock"  # scripted answers only, whatever .env says
+    from agents import llm
+
+    llm.announce_backend()
     return run_round(prepare())
 
 

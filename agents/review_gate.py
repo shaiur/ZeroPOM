@@ -21,6 +21,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agents import llm
 from engine.mutation_check import format_result
 from engine.schema import plan_errors
 from engine.transpiler import transpile, transpile_file
@@ -92,6 +93,7 @@ def record_decision(
     approved_plan: dict | None = None,
     diff: dict | None = None,
     errors: list[str] | None = None,
+    attempt_errors: list[list[str]] | None = None,
     mutation: dict | None = None,
     feedback_path=FEEDBACK_PATH,
     skill_path=SKILL_PATH,
@@ -99,6 +101,8 @@ def record_decision(
     """Append one decision to the feedback file and return the record.
 
     A clean approval has category None; edited, rejected and auto_rejected need a category.
+    errors: the error lines of the plan's last attempt. attempt_errors: the error lines of every attempt,
+    first to last (auto-rejected invalid plans only; records written before this field existed lack it).
     mutation: the generator's mutation check result for the candidate (None if it was skipped).
     """
     _check_category(decision, category)
@@ -114,6 +118,7 @@ def record_decision(
         "approved_plan": approved_plan,
         "diff": diff,
         "errors": errors,
+        "attempt_errors": attempt_errors,
         "mutation": mutation,
     }
     feedback_path = Path(feedback_path)
@@ -472,6 +477,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--feedback", default=str(FEEDBACK_PATH), help="feedback file (default: %(default)s)")
     parser.add_argument("--skill", default=str(SKILL_PATH), help="skill whose version is recorded (default: %(default)s)")
     options = parser.parse_args(argv)
+    llm.announce_backend()
     dirs = {
         "plans_dir": options.plans, "tests_dir": options.tests,
         "feedback_path": options.feedback, "skill_path": options.skill,

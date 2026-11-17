@@ -232,10 +232,18 @@ def _safe_key_part(plan) -> str:
     return re.sub(r"[^a-z0-9_]", "_", str(test_id).lower())[:60] or "plan"
 
 
-def _settle_plan(plan, requirement_id, system, taken_ids, retries_used: list[int], version_tag: str = ""):
-    """Retry a plan until it can be staged. Returns (plan, errors); errors == [] means it can."""
+def _settle_plan(
+    plan, requirement_id, system, taken_ids, retries_used: list[int], version_tag: str = "", attempt_errors: list | None = None
+):
+    """Retry a plan until it can be staged. Returns (plan, errors); errors == [] means it can.
+
+    attempt_errors: if given, the error lines of every attempt that failed are appended to it, in order.
+    """
+    history = [] if attempt_errors is None else attempt_errors
     key_part = _safe_key_part(plan)  # the first attempt's id names every retry, so mock files stay predictable
     errors = plan_problems(plan, requirement_id, taken_ids)
+    if errors:
+        history.append(list(errors))
     attempt = 0
     while errors and attempt < MAX_RETRIES:
         if len(_compact(plan)) > MAX_PLAN_CHARS:
@@ -250,10 +258,13 @@ def _settle_plan(plan, requirement_id, system, taken_ids, retries_used: list[int
             fixed = parse_json_output(answer)
         except ValueError as exc:
             errors = [*errors, f"retry {attempt}: {exc}"]  # the plan is unchanged, so its problems still stand
+            history.append(list(errors))
             continue
         if isinstance(fixed, list) and len(fixed) == 1:
             fixed = fixed[0]
         plan, errors = fixed, plan_problems(fixed, requirement_id, taken_ids)
+        if errors:
+            history.append(list(errors))
     return plan, errors
 
 
@@ -301,7 +312,8 @@ def _generate_plans(
     retries_used = [0]
     for first_attempt in plans:
         taken = existing_test_ids(plans_dir, candidates_dir)  # includes plans staged a moment ago
-        plan, errors = _settle_plan(first_attempt, requirement_id, system, taken, retries_used, version_tag)
+        attempt_errors: list[list[str]] = []
+        plan, errors = _settle_plan(first_attempt, requirement_id, system, taken, retries_used, version_tag, attempt_errors)
         if errors:
             shown = plan if len(_compact(plan)) <= MAX_PLAN_CHARS else {"truncated_json": _compact(plan)[:MAX_PLAN_CHARS]}
             test_id = plan.get("test_id") if isinstance(plan, dict) else None
@@ -314,6 +326,7 @@ def _generate_plans(
                 note=f"still invalid after {MAX_RETRIES} retries",
                 generated_plan=shown,
                 errors=errors,
+                attempt_errors=attempt_errors,
                 feedback_path=feedback_path,
                 skill_path=skill_path,
             )
@@ -442,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skill", default=str(SKILL_PATH), help="the generator skill (default: %(default)s)")
     parser.add_argument("--skip-mutation", action="store_true", help="stage valid plans without the mutation check")
     options = parser.parse_args(argv)
+    llm.announce_backend()
 
     try:
         summary = run(

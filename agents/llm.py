@@ -12,6 +12,7 @@ for the Authorization header and nowhere else: never printed, logged or put in a
 import json
 import os
 import re
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -54,6 +55,22 @@ def setting(name: str) -> str | None:
     if value is None and ENV_FILE.is_file():
         value = parse_env_file(ENV_FILE.read_text(encoding="utf-8")).get(name)
     return value.strip() if value and value.strip() else None
+
+
+def backend_line() -> str:
+    """The one line that names the active backend: 'LLM backend: mock' or '... openrouter (model <name>)'.
+
+    Only the model name is shown; the API key is never part of it.
+    """
+    backend = setting("ZEROPOM_LLM") or "mock"
+    if backend == "openrouter":
+        return f"LLM backend: openrouter (model {setting('ZEROPOM_LLM_MODEL') or 'not set'})"
+    return f"LLM backend: {backend}"
+
+
+def announce_backend() -> None:
+    """Print backend_line() to stderr; every agent CLI calls this first, so a run never hides which LLM it uses."""
+    print(backend_line(), file=sys.stderr)
 
 
 def complete(system: str, user: str, *, purpose: str, key: str) -> str:

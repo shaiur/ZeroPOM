@@ -17,6 +17,7 @@ from agents.reflection_agent import (
     MAX_SUMMARY_CHARS,
     catalog_gaps,
     current_batch,
+    gap_actions,
     gap_key,
     read_feedback,
     render_catalog_gaps,
@@ -118,6 +119,35 @@ def test_gap_names_are_grouped_by_their_normalised_verb():
 
     assert gap["tried"] == {"api.empty_cart": 2, "macro.clear_cart": 1}
     assert gap["count"] == 3 and gap["requirements"] == ["REQ-CART-02", "REQ-CART-03"]
+
+
+def unknown(action: str) -> str:
+    return f"steps[s2].action: unknown action '{action}'; did you mean api.get_cart? Use only actions from the catalog"
+
+
+def test_gap_extraction_uses_the_errors_of_every_attempt():
+    """The last attempt names macro.clear_cart only; the earlier attempts tried two other names."""
+    last_only = gap_record(1, "macro.clear_cart")
+    all_attempts = {**last_only, "attempt_errors": [
+        [unknown("api.clear_cart")], [unknown("api.empty_cart")], [unknown("macro.clear_cart")],
+    ]}  # fmt: skip
+    without = {name: action for name, action in ACTIONS.items() if name != "api.clear_cart"}
+
+    assert gap_actions(last_only) == ["macro.clear_cart"]
+    assert gap_actions(all_attempts) == ["api.clear_cart", "api.empty_cart", "macro.clear_cart"]
+    (gap,) = catalog_gaps([all_attempts], actions=without)
+    assert gap["tried"] == {"api.clear_cart": 1, "api.empty_cart": 1, "macro.clear_cart": 1}
+    assert gap["count"] == 3 and gap["resolved_by"] is None
+    assert "`api.clear_cart` (1), `api.empty_cart` (1), `macro.clear_cart` (1)" in render_catalog_gaps([gap])
+
+
+def test_records_without_attempt_errors_still_work():
+    old = gap_record(1, "macro.clear_cart")
+    assert "attempt_errors" not in old
+    assert gap_actions({**old, "attempt_errors": None}) == ["macro.clear_cart"]  # new record, no attempt data
+    assert gap_actions({**old, "attempt_errors": []}) == ["macro.clear_cart"]
+    (gap,) = catalog_gaps(read_feedback(REAL_FEEDBACK))  # the real log predates the field
+    assert gap["tried"] == {"macro.clear_cart": 1}
 
 
 def test_only_auto_rejected_invalid_plans_count_as_gaps():

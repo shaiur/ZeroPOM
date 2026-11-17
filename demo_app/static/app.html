@@ -47,7 +47,7 @@
 <body>
   <header>
     <h1>ZeroPOM Demo Shop</h1>
-    <span id="cart-badge">Cart (0)</span>
+    <span id="cart-badge" aria-busy="true">Cart (…)</span>
     <nav class="account-menu" aria-label="Account">
       <button type="button" aria-haspopup="true">Account</button>
       <ul>
@@ -178,6 +178,7 @@
         $("login-error").hidden = false;
         return;
       }
+      if (mutant === "login_ignored") return;  // a valid login does not sign the user in
       localStorage.setItem(TOKEN_KEY, (await response.json()).token);
       $("login-form").reset();
       onLoggedIn();
@@ -194,6 +195,7 @@
     function onLoggedIn() {
       renderAuthState();
       loadUsers();
+      renderCartBadgeLoading();
       loadCart();
     }
 
@@ -327,8 +329,15 @@
       return cart.items.reduce((sum, item) => sum + item.quantity, 0);
     }
 
+    // The badge never shows a count before the cart is known: "Cart (…)" stands in until it has loaded.
+    function renderCartBadgeLoading() {
+      $("cart-badge").textContent = "Cart (…)";
+      $("cart-badge").setAttribute("aria-busy", "true");
+    }
+
     function renderCartBadge(count) {
       $("cart-badge").textContent = `Cart (${count})`;
+      $("cart-badge").removeAttribute("aria-busy");
     }
 
     // --- Mutation switch (test-only): the route answers 404 unless mutations are allowed ---
@@ -358,6 +367,7 @@
         loadCart();
       } else {
         setUsersMessage("Log in to see users.");
+        renderCartBadge(0);  // a visitor has no cart to wait for
       }
       await loadProducts();
       // Readiness signal for test fixtures (users keep loading in the background).

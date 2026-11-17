@@ -8,12 +8,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import expect
 
 from blocks import ui_blocks
-from demo_app.mutants import ALLOW_ENV, MUTANTS
+from demo_app.mutants import ALLOW_ENV, MAX_MUTANTS, MUTANTS
 
 PROJECT = Path(__file__).resolve().parent.parent
 READY_SCRIPT = "document.body.dataset.ready === 'true'"
@@ -73,12 +75,28 @@ def test_the_routes_are_not_even_registered_without_the_gate():
     assert "/api/_mutation" not in out
 
 
-def test_every_mutant_has_a_known_area_and_a_sentence_description():
+def test_every_mutant_names_the_requirements_it_breaks_and_has_a_sentence_description():
     prd = (PROJECT / "prd" / "zeropom_demo_prd.md").read_text(encoding="utf-8")
-    assert len(MUTANTS) == 6
+    assert len(MUTANTS) == 8 <= MAX_MUTANTS
     for name, mutant in MUTANTS.items():
-        assert f"### REQ-{mutant['area']}-" in prd, name
+        assert mutant["requirements"], name
+        for requirement_id in mutant["requirements"]:
+            assert f"### {requirement_id}:" in prd, (name, requirement_id)
         assert mutant["description"][0].islower() and not mutant["description"].endswith(".")
+
+
+def test_the_mutants_are_tagged_with_the_requirements_they_really_break():
+    tagged = {name: mutant["requirements"] for name, mutant in MUTANTS.items()}
+    assert tagged == {
+        "create_user_noop": ["REQ-USERS-01", "REQ-USERS-02"],
+        "delete_user_noop": ["REQ-USERS-03"],
+        "search_ignored": ["REQ-USERS-04"],
+        "cart_add_ignored": ["REQ-CART-01"],
+        "cart_total_wrong": ["REQ-CART-01", "REQ-CART-02"],  # an emptied cart must total 0 (CART-02, criterion 2)
+        "cart_clear_ignored": ["REQ-CART-02"],
+        "auth_error_hidden": ["REQ-AUTH-02"],
+        "login_ignored": ["REQ-AUTH-01"],
+    }  # fmt: skip
 
 
 # --- each mutant's effect ------------------------------------------------------------
@@ -141,6 +159,69 @@ def test_auth_error_hidden_shows_no_message_for_a_wrong_password(app_page, api):
     assert not app_page.get_by_text("Invalid username or password").is_visible()
 
 
+@pytest.mark.api
+def test_cart_clear_ignored_answers_200_but_the_cart_keeps_its_items(api):
+    api.post("/api/cart", data={"product_id": "P-1", "quantity": 2})
+    set_mutant(api, "cart_clear_ignored")
+    response = api.delete("/api/cart")
+    assert response.status == 200
+    assert response.json()["items"][0]["quantity"] == 2  # the answer itself already shows the leftover
+    assert api.get("/api/cart").json()["items"][0]["product_id"] == "P-1"
+    set_mutant(api, None)
+    assert api.delete("/api/cart").json() == {"items": [], "total": 0}  # healthy: emptied
+
+
+@pytest.mark.ui
+def test_login_ignored_accepts_a_valid_login_but_signs_nobody_in(app_page, api):
+    set_mutant(api, "login_ignored")
+    reload_app(app_page)
+    ui_blocks.smart_fill(app_page, "Username", "admin")
+    ui_blocks.smart_fill(app_page, "Password", "admin123")
+    with app_page.expect_response(lambda response: response.url.endswith("/api/login")) as login:
+        ui_blocks.smart_click(app_page, "Log in", exact=True)
+    assert login.value.status == 200  # the credentials were fine
+    assert app_page.evaluate("localStorage.getItem('zeropom_token')") is None
+    assert not app_page.get_by_text("Welcome, admin").is_visible()
+    assert app_page.get_by_role("button", name="Log in", exact=True).is_visible()
+
+
+@pytest.mark.ui
+def test_the_cart_badge_says_loading_until_the_cart_has_arrived(logged_in_page, api):
+    api.post("/api/cart", data={"product_id": "P-1", "quantity": 1})
+    held = []
+    logged_in_page.route("**/api/cart", lambda route: held.append(route))  # hold the cart answer back
+    logged_in_page.reload()
+    badge = logged_in_page.locator("#cart-badge")
+
+    expect(badge).to_have_text("Cart (…)")
+    assert badge.get_attribute("aria-busy") == "true"
+    assert not logged_in_page.get_by_text("Cart (0)").is_visible()  # no count before the cart is known
+
+    deadline = time.monotonic() + 5
+    while not held and time.monotonic() < deadline:
+        logged_in_page.wait_for_timeout(50)
+    held[0].continue_()
+    expect(badge).to_have_text("Cart (1)")
+    assert badge.get_attribute("aria-busy") is None
+
+
+@pytest.mark.ui
+def test_a_visitor_sees_an_empty_cart_at_once_and_a_login_shows_loading_first(app_page):
+    badge = app_page.locator("#cart-badge")
+    expect(badge).to_have_text("Cart (0)")  # nothing to wait for without a token
+    held = []
+    app_page.route("**/api/cart", lambda route: held.append(route))
+    ui_blocks.smart_fill(app_page, "Username", "admin")
+    ui_blocks.smart_fill(app_page, "Password", "admin123")
+    ui_blocks.smart_click(app_page, "Log in", exact=True)
+    expect(badge).to_have_text("Cart (…)")
+    deadline = time.monotonic() + 5
+    while not held and time.monotonic() < deadline:
+        app_page.wait_for_timeout(50)
+    held[0].continue_()
+    expect(badge).to_have_text("Cart (0)")
+
+
 @pytest.mark.ui
 def test_the_healthy_app_ignores_a_missing_switch(app_page, monkeypatch):
     monkeypatch.delenv(ALLOW_ENV)
@@ -168,14 +249,18 @@ def write_test(tmp_path: Path, test_id: str, requirement_id: str, steps: list[di
     return transpile_file(plan_path, tmp_path / "tests")
 
 
-def test_relevant_mutants_match_the_requirement_area():
-    assert relevant_mutants("REQ-USERS-03") == ["create_user_noop", "delete_user_noop", "search_ignored"]
+def test_relevant_mutants_match_the_requirement_list_not_the_area():
+    assert relevant_mutants("REQ-USERS-01") == ["create_user_noop"]
+    assert relevant_mutants("REQ-USERS-02") == ["create_user_noop"]
+    assert relevant_mutants("REQ-USERS-03") == ["delete_user_noop"]
+    assert relevant_mutants("REQ-USERS-04") == ["search_ignored"]
     assert relevant_mutants("REQ-CART-01") == ["cart_add_ignored", "cart_total_wrong"]
+    assert relevant_mutants("REQ-CART-02") == ["cart_total_wrong", "cart_clear_ignored"]
+    assert relevant_mutants("REQ-AUTH-01") == ["login_ignored"]
     assert relevant_mutants("REQ-AUTH-02") == ["auth_error_hidden"]
-    assert relevant_mutants("REQ-NAV-01") == []
-    assert relevant_mutants("REQ-USERSX-01") == []  # whole-area match, not a prefix
+    assert relevant_mutants("REQ-NAV-01") == []  # no mutant breaks it: not measurable
+    assert relevant_mutants("REQ-USERS-05") == [] and relevant_mutants("REQ-USERS") == []
     assert relevant_mutants("not a requirement") == []
-    assert mutation_check.requirement_area("REQ-MULTI-PART-07") == "MULTI-PART"
 
 
 def test_survivor_warnings_use_the_mutant_descriptions():
@@ -184,6 +269,7 @@ def test_survivor_warnings_use_the_mutant_descriptions():
     ]
 
 
+@pytest.mark.slow
 def test_a_strong_existing_test_kills_every_relevant_mutant():
     result = run_mutation_check(PROJECT / "generated_tests" / "test_login_wrong_password_shows_error.py", "REQ-AUTH-02")
 
@@ -194,7 +280,8 @@ def test_a_strong_existing_test_kills_every_relevant_mutant():
     assert result["warnings"] == [] and result["failure_excerpt"] is None
 
 
-def test_a_delete_checked_only_by_its_toast_is_weak(tmp_path, monkeypatch):
+@pytest.mark.slow
+def test_a_delete_checked_only_by_its_toast_is_an_empty_test(tmp_path, monkeypatch):
     scratch_dirs = []
     real_mkdtemp = mutation_check.tempfile.mkdtemp
 
@@ -213,29 +300,44 @@ def test_a_delete_checked_only_by_its_toast_is_weak(tmp_path, monkeypatch):
 
     result = run_mutation_check(test_file, "REQ-USERS-03")
 
-    assert result["verdict"] == "weak"
-    assert result["killed"] == ["create_user_noop"]  # the row check notices a user that was never stored
-    assert result["survived"] == ["delete_user_noop", "search_ignored"]
-    assert result["kill_rate"] == round(1 / 3, 3)
+    assert result["verdict"] == "empty_test"  # the toast is shown whether or not the row is deleted
+    assert (result["relevant"], result["killed"], result["survived"]) == (["delete_user_noop"], [], ["delete_user_noop"])
+    assert result["kill_rate"] == 0.0
     assert "Survived delete_user_noop: this test would still pass if deleting a user did nothing." in result["warnings"]
     assert "Survived delete_user_noop" in mutation_check.format_result(result)
     assert scratch_dirs and not any(Path(folder).exists() for folder in scratch_dirs)  # scratch removed
     assert Path(scratch_dirs[0]).parent == PROJECT  # inside the project, so the root conftest applies
 
 
+@pytest.mark.slow
+def test_a_test_that_kills_one_of_two_mutants_is_weak(tmp_path):
+    test_file = write_test(tmp_path, "badge_only", "REQ-CART-01", [
+        {"action": "macro.add_product_to_cart", "args": {"product_name": "Wireless Mouse"}},
+        {"action": "ui.expect_visible", "args": {"text": "Cart (1)"}},
+    ])  # fmt: skip
+
+    result = run_mutation_check(test_file, "REQ-CART-01")
+
+    assert result["verdict"] == "weak"
+    assert (result["killed"], result["survived"]) == (["cart_add_ignored"], ["cart_total_wrong"])  # the total is never read
+    assert result["kill_rate"] == 0.5
+
+
+@pytest.mark.slow
 def test_a_plan_with_only_a_non_relevant_assertion_is_an_empty_test(tmp_path):
-    test_file = write_test(tmp_path, "greeting_only", "REQ-USERS-99", [
+    test_file = write_test(tmp_path, "greeting_only", "REQ-CART-01", [
         {"action": "ui.open_page", "args": {"path": "/"}},
         {"action": "ui.expect_visible", "args": {"text": "Welcome, admin"}},
     ])  # fmt: skip
 
-    result = run_mutation_check(test_file, "REQ-USERS-99")
+    result = run_mutation_check(test_file, "REQ-CART-01")
 
     assert result["verdict"] == "empty_test"
-    assert result["killed"] == [] and len(result["survived"]) == 3
+    assert result["killed"] == [] and result["survived"] == ["cart_add_ignored", "cart_total_wrong"]
     assert result["kill_rate"] == 0.0
 
 
+@pytest.mark.slow
 def test_a_plan_that_fails_on_the_healthy_app_runs_no_mutant(tmp_path, monkeypatch):
     runs = []
     real_run = mutation_check._run_pytest
@@ -258,6 +360,7 @@ def test_a_plan_that_fails_on_the_healthy_app_runs_no_mutant(tmp_path, monkeypat
     assert runs == [None]  # only the healthy run
 
 
+@pytest.mark.slow
 def test_a_requirement_without_mutants_is_not_measurable():
     result = run_mutation_check(PROJECT / "generated_tests" / "test_account_menu_profile.py", "REQ-NAV-01")
 
@@ -285,22 +388,25 @@ def fake_result(requirement_id, relevant, killed, verdict, healthy=True) -> dict
 
 
 def test_the_report_lists_each_test_and_the_overall_kill_rate():
-    users = ["create_user_noop", "delete_user_noop", "search_ignored"]
+    cart = ["cart_add_ignored", "cart_total_wrong"]
     rows = [
-        ("delete_ok", fake_result("REQ-USERS-03", users, ["delete_user_noop"], "weak")),
+        ("cart_ok", fake_result("REQ-CART-01", cart, ["cart_add_ignored"], "weak")),
         ("login_ok", fake_result("REQ-AUTH-02", ["auth_error_hidden"], ["auth_error_hidden"], "strong")),
         ("menu", fake_result("REQ-NAV-01", [], [], "not_measurable")),
     ]
     text = render_report(rows)
 
-    assert "**Overall kill rate: 2/4 (50%)** over 2 measurable tests." in text
-    assert "| delete_ok | REQ-USERS-03 | weak | 1/3 | create_user_noop, search_ignored |" in text
+    assert "**Overall kill rate: 2/3 (67%)** over 2 measurable tests." in text
+    assert "| cart_ok | REQ-CART-01 | weak | 1/2 | cart_total_wrong |" in text
     assert "| login_ok | REQ-AUTH-02 | strong | 1/1 | - |" in text
     assert "| menu | REQ-NAV-01 | not_measurable | - | - |" in text
-    assert "- `delete_ok`: Survived search_ignored: this test would still pass if the user search had no effect" in text
+    assert "- `cart_ok`: Survived cart_total_wrong: this test would still pass if the cart total was off by 1.00." in text
+    assert "| login_ignored | REQ-AUTH-01 | a valid login did not sign the user in |" in text
+    assert "| cart_total_wrong | REQ-CART-01, REQ-CART-02 | the cart total was off by 1.00 |" in text
     assert render_report(rows) == text  # deterministic
 
 
+@pytest.mark.slow
 def test_the_cli_writes_the_report_for_chosen_tests(tmp_path, capsys):
     report = tmp_path / "mutation_report.md"
     exit_code = mutation_check.main(["--only", "account_menu_profile", "--report", str(report)])
@@ -380,12 +486,15 @@ def stub_check(monkeypatch, result: dict | Exception) -> list[str]:
     return checked
 
 
+# A canned result for the stubbed check (it does not come from the registry): the tests below are about
+# what the generator and the review gate do with a weak result.
 WEAK_DELETE = {
     **fake_result("REQ-USERS-03", ["create_user_noop", "delete_user_noop", "search_ignored"], ["create_user_noop"], "weak"),
     "failure_excerpt": None, "duration_s": 1.0,
 }  # fmt: skip
 
 
+@pytest.mark.slow
 def test_the_generator_auto_rejects_the_toast_only_delete_as_an_empty_test(tmp_path, offline_llm):
     dirs = gen_dirs(tmp_path)
 
@@ -397,11 +506,12 @@ def test_the_generator_auto_rejects_the_toast_only_delete_as_an_empty_test(tmp_p
     (record,) = feedback(dirs)
     assert (record["decision"], record["category"]) == ("auto_rejected", "empty_test")
     assert record["mutation"]["verdict"] == "empty_test"
-    assert record["mutation"]["survived"] == ["create_user_noop", "delete_user_noop", "search_ignored"]
+    assert record["mutation"]["survived"] == ["delete_user_noop"]
     assert "kills none of the relevant mutants" in record["note"]
     assert record["generated_plan"]["test_id"] == "delete_user_confirmation"
 
 
+@pytest.mark.slow
 def test_the_generator_auto_rejects_a_plan_that_fails_on_the_healthy_app(tmp_path, offline_llm, monkeypatch):
     plan = {
         "test_id": "cart_shows_five", "requirement_id": "REQ-CART-01", "title": "Wrong badge",
@@ -508,3 +618,30 @@ def test_a_broken_check_keeps_the_candidate_unchecked(tmp_path, offline_llm, mon
     assert summary["staged"] == 1 and summary["failed"] == 0
     assert any("error: pytest could not run the test" in line for line in report)
     assert feedback(dirs) == []
+
+
+# --- REQ-AUTH-01 is measurable now (login_ignored) ----------------------------------------
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("test_id", ["valid_login_shows_welcome", "login_through_cookie_overlay"])
+def test_the_auth_01_tests_are_no_longer_empty_tests(test_id):
+    result = run_mutation_check(PROJECT / "generated_tests" / f"test_{test_id}.py", "REQ-AUTH-01")
+
+    assert result["relevant"] == ["login_ignored"]
+    assert result["verdict"] == "strong", result["warnings"]  # before: empty_test against auth_error_hidden
+    assert result["killed"] == ["login_ignored"] and result["kill_rate"] == 1.0
+
+
+@pytest.mark.slow
+def test_a_correct_auth_01_candidate_is_not_auto_rejected(tmp_path, offline_llm):
+    dirs = gen_dirs(tmp_path)
+
+    staged = generator_agent.generate_plans("REQ-AUTH-01", std("REQ-AUTH-01"), **dirs)
+
+    assert [plan["test_id"] for plan in staged] == ["valid_login_shows_welcome"]
+    assert feedback(dirs) == []  # no auto_rejected record
+    assert not (dirs["candidates_dir"] / "rejected").exists()  # nothing was moved aside
+    for plan in staged:
+        saved = json.loads((dirs["candidates_dir"] / f"{plan['test_id']}.mutation.json").read_text(encoding="utf-8"))
+        assert (saved["verdict"], saved["killed"]) == ("strong", ["login_ignored"])

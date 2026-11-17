@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agents import generator_agent, llm
+from agents import generator_agent, llm, reflection_agent
 from engine import mutation_check
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -187,7 +187,9 @@ def test_the_committed_demo_round_2_is_consistent():
         ("cart_two_products_counted", 2, "edited"),
         ("cart_clear_resets_badge", 2, "approved"),
     ]
-    assert all(r["mutation"]["verdict"] == "weak" for r in added)
+    # delete kills its one mutant; the cart tests kill the add/clear mutant but not cart_total_wrong
+    assert [r["mutation"]["verdict"] for r in added] == ["strong", "weak", "weak"]
+    assert added[2]["mutation"]["killed"] == ["cart_clear_ignored"]  # the badge shows "Cart (…)" until the cart has loaded
     for name in ("delete_user_removes_row", "cart_two_products_counted", "cart_clear_resets_badge"):
         plan = round2 / "plans" / f"{name}.json"
         assert (round2 / "generated_tests" / f"test_{name}.py").read_text(encoding="utf-8") == transpiler.transpile(load(plan))
@@ -579,6 +581,13 @@ def test_auto_rejection_after_two_failed_retries(tmp_path, monkeypatch):
     assert record["diff"] is None
     assert any("unknown action 'macro.clear_cart'" in line for line in record["errors"])  # the LAST attempt's errors
     assert record["generated_plan"]["steps"][1]["action"] == "macro.clear_cart"
+    # attempt_errors keeps the lines of EVERY attempt, so the names tried before the last one are not lost.
+    assert len(record["attempt_errors"]) == 3
+    tried = [re.search(r"unknown action '([^']+)'", attempt[0])[1] for attempt in record["attempt_errors"]]
+    assert tried == ["api.empty_cart", "api.wipe_cart", "macro.clear_cart"]
+    assert record["attempt_errors"][-1] == record["errors"]
+    gap_names = reflection_agent.gap_actions(record)
+    assert gap_names == ["api.empty_cart", "api.wipe_cart", "macro.clear_cart"]
 
 
 def test_the_real_clear_cart_answer_is_staged_now_that_the_block_exists(tmp_path, monkeypatch):
@@ -852,7 +861,7 @@ def test_record_decision_validates_and_appends_json_lines(tmp_path):
     assert [json.loads(line) for line in lines] == [first, second]
     assert list(first) == [
         "timestamp", "test_id", "requirement_id", "skill_version", "decision", "category", "note",
-        "generated_plan", "approved_plan", "diff", "errors", "mutation",
+        "generated_plan", "approved_plan", "diff", "errors", "attempt_errors", "mutation",
     ]  # fmt: skip
     assert first["category"] is None
     assert first["skill_version"] == 2  # the committed skill (default skill_path)
@@ -1092,3 +1101,55 @@ def test_the_review_gate_with_no_candidates_says_so(tmp_path):
     )
     assert counts["approved"] == 0
     assert "No candidates" in shown[0]
+
+
+# --- the active backend is always visible -------------------------------------------------
+
+
+def test_backend_line_names_mock_or_openrouter_with_its_model_but_never_the_key(monkeypatch):
+    assert llm.backend_line() == "LLM backend: mock"
+    monkeypatch.delenv("ZEROPOM_LLM")
+    assert llm.backend_line() == "LLM backend: mock"  # unset means mock
+
+    monkeypatch.setenv("ZEROPOM_LLM", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    assert llm.backend_line() == "LLM backend: openrouter (model not set)"
+    monkeypatch.setenv("ZEROPOM_LLM_MODEL", "vendor/model-x")
+    assert llm.backend_line() == "LLM backend: openrouter (model vendor/model-x)"
+    assert FAKE_KEY not in llm.backend_line()
+
+
+def cli_runs(tmp_path: Path, monkeypatch) -> dict:
+    """Every agent CLI as a callable that finishes without any LLM call or network."""
+    nothing = tmp_path / "nothing.json"
+    nothing.write_text("[]", encoding="utf-8")
+    skill = tmp_path / "skill_v7.md"
+    skill.write_text("skill_version: 7\n", encoding="utf-8")
+    from demo import run_round2
+
+    monkeypatch.setattr(run_round2, "prepare", lambda: {})  # the real round would rebuild demo/round2/
+    monkeypatch.setattr(run_round2, "run_round", lambda paths: 0)
+    return {
+        "generator": lambda: generator_agent.main(["--prd", str(PRD_PATH), "--req", "REQ-NOPE-99"]),  # unknown id: stops early
+        "review gate": lambda: review_gate.main(["--decisions", str(nothing), "--candidates", str(tmp_path / "c"),
+                                                 "--feedback", str(tmp_path / "f.jsonl"), "--skill", str(skill)]),  # fmt: skip
+        "reflection": lambda: reflection_agent.main(["--reject", "--feedback", str(tmp_path / "f.jsonl"), "--skill", str(skill),
+                                                     "--reports", str(tmp_path / "reports")]),  # fmt: skip
+        "round 2": run_round2.main,
+    }
+
+
+@pytest.mark.parametrize("cli", ["generator", "review gate", "reflection", "round 2"])
+@pytest.mark.parametrize("backend", ["mock", "openrouter"])
+def test_every_agent_cli_prints_the_backend_line_to_stderr_first(cli, backend, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ZEROPOM_LLM", backend)
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("ZEROPOM_LLM_MODEL", "vendor/model-x")
+    # The round-2 runner always forces the mock backend, whatever the environment says.
+    expected = "LLM backend: mock" if cli == "round 2" or backend == "mock" else "LLM backend: openrouter (model vendor/model-x)"
+
+    cli_runs(tmp_path, monkeypatch)[cli]()
+
+    captured = capsys.readouterr()
+    assert captured.err.splitlines()[0] == expected
+    assert FAKE_KEY not in captured.out + captured.err

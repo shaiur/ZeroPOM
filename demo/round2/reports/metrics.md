@@ -12,4 +12,4 @@ Source: `demo/round2/feedback/feedback.jsonl` (one row per skill version, last 5
 | Skill | Reviewed | First-pass approval | Avg edited steps | Rejections | Auto-rejections | Avg kill rate |
 |---|---|---|---|---|---|---|
 | v1 | 12 | 83% | 2.0 | wrong_data 1 | invalid_plan 1 | - |
-| v2 | 3 | 67% | 2.0 | - | - | 44% (n=3) |
+| v2 | 3 | 67% | 2.0 | - | - | 67% (n=3) |

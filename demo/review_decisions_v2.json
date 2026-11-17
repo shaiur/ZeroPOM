@@ -3,7 +3,7 @@
     "test_id": "delete_user_removes_row",
     "decision": "approve",
     "category": null,
-    "note": "Checks the row is gone and another row stays, as the v1 edit asked. The surviving USERS mutants (create_user_noop, search_ignored) belong to other features of the area."
+    "note": "Checks the row is gone and another row stays, as the v1 edit asked. The mutation check kills delete_user_noop."
   },
   {
     "test_id": "cart_two_products_counted",
