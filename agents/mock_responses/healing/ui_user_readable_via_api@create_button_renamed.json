@@ -1,0 +1,6 @@
+{
+  "classification": "locator_in_macro",
+  "reason": "The create-user form's submit button was renamed from \"Create\" to \"Add user\". The click on \"Create\" happens inside macro.create_user_via_ui, not in a plan step, so the macro must be updated.",
+  "evidence": "ARIA snapshot: button \"Add user\" inside form \"Create user\"; error: ui.smart_click(text='Create', exact=True): nothing visible matches button 'Create'",
+  "patch": null
+}

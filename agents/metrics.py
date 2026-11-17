@@ -64,7 +64,11 @@ def version_metrics(records: list[dict]) -> dict:
 
 
 def metrics_by_version(records: list[dict], max_versions: int = MAX_VERSIONS) -> list[tuple]:
-    """[(version, metrics), ...] for the last `max_versions` skill versions, oldest first."""
+    """[(version, metrics), ...] for the last `max_versions` skill versions, oldest first.
+
+    Healing records ("source": "healing") are not about the generator skill and are left out.
+    """
+    records = [r for r in records if r.get("source") != "healing"]
     versions = sorted({r.get("skill_version") for r in records}, key=_version_key)[-max_versions:]
     return [(version, version_metrics([r for r in records if r.get("skill_version") == version])) for version in versions]
 

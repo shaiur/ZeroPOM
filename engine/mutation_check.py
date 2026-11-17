@@ -54,9 +54,14 @@ def survivor_warnings(survived: list[str]) -> list[str]:
     return [f"Survived {name}: this test would still pass if {MUTANTS[name]['description']}." for name in survived]
 
 
-def _run_pytest(test_file: Path, mutant: str | None, scratch: Path) -> subprocess.CompletedProcess:
+def _run_pytest(test_file: Path, mutant: str | None, scratch: Path, overrides: dict | None = None) -> subprocess.CompletedProcess:
     """One pytest run of one file, against the healthy app (mutant None) or one mutant."""
     env = {name: value for name, value in os.environ.items() if name != MUTANT_ENV}
+    for name, value in (overrides or {}).items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
     env[SKIP_BUILD_ENV] = "1"
     if mutant is not None:
         env[MUTANT_ENV] = mutant
@@ -86,10 +91,15 @@ def _verdict(healthy_passed: bool, relevant: list, killed: list) -> str:
     return "strong" if len(killed) == len(relevant) else "weak"
 
 
-def run_mutation_check(test_file, requirement_id: str, *, mutants=None, workers: int = DEFAULT_WORKERS) -> dict:
+def run_mutation_check(
+    test_file, requirement_id: str, *, mutants=None, workers: int = DEFAULT_WORKERS, env: dict | None = None
+) -> dict:
     """Run one generated test file healthy, then against each relevant mutant; return the result.
 
     mutants: the mutants to try instead of relevant_mutants(requirement_id).
+    env: environment overrides for every run ({name: value}, a None value removes the variable),
+    e.g. {"ZEROPOM_UI_CHANGE": None} to measure against the app without an intentional UI change.
+    The mutant variable itself is always set by the check.
     Result keys: test_file, requirement_id, healthy_passed, relevant, killed, survived,
     kill_rate (killed / relevant, None when nothing was measured), verdict, warnings,
     failure_excerpt (tail of the healthy run's output when it failed, else None), duration_s.
@@ -107,12 +117,12 @@ def run_mutation_check(test_file, requirement_id: str, *, mutants=None, workers:
     try:
         copy = scratch / test_file.name
         shutil.copyfile(test_file, copy)
-        healthy = _run_pytest(copy, None, scratch)
+        healthy = _run_pytest(copy, None, scratch, env)
         healthy_passed = _outcome(healthy, "healthy app")
         killed, survived = [], []
         if healthy_passed and relevant:
             with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-                runs = list(pool.map(lambda name: _run_pytest(copy, name, scratch), relevant))
+                runs = list(pool.map(lambda name: _run_pytest(copy, name, scratch, env), relevant))
             for name, run in zip(relevant, runs):
                 (survived if _outcome(run, f"mutant {name}") else killed).append(name)
     finally:
@@ -132,6 +142,15 @@ def run_mutation_check(test_file, requirement_id: str, *, mutants=None, workers:
         "failure_excerpt": None if healthy_passed else (healthy.stdout + healthy.stderr)[-MAX_EXCERPT_CHARS:],
         "duration_s": round(time.monotonic() - started, 1),
     }
+
+
+def check_plan(plan: dict, *, workers: int = DEFAULT_WORKERS, env: dict | None = None) -> dict:
+    """run_mutation_check for a JSON plan: transpiled into a temporary folder first (never into the cache)."""
+    with tempfile.TemporaryDirectory() as folder:
+        test_file = Path(folder) / f"test_{plan['test_id']}.py"
+        test_file.write_bytes(transpile(plan).encode("utf-8"))
+        extra = {} if env is None else {"env": env}  # stand-ins in tests may not take env
+        return run_mutation_check(test_file, plan["requirement_id"], workers=workers, **extra)
 
 
 def format_result(result: dict) -> str:
@@ -212,10 +231,7 @@ def main(argv: list[str] | None = None) -> int:
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
         requirement_id = plan["requirement_id"]
         try:
-            with tempfile.TemporaryDirectory() as folder:
-                test_file = Path(folder) / f"test_{test_id}.py"
-                test_file.write_bytes(transpile(plan).encode("utf-8"))
-                result = run_mutation_check(test_file, requirement_id, workers=options.workers)
+            result = check_plan(plan, workers=options.workers)
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
             print(f"[{number}/{len(plan_files)}] {test_id}: ERROR {exc}")
             return 1

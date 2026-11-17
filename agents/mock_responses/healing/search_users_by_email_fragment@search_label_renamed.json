@@ -1,0 +1,14 @@
+{
+  "classification": "ui_change",
+  "reason": "The search field was renamed: the users section now shows a searchbox labelled \"Filter users\" where the test expects \"Search users\". The field and its behaviour are the same, so only the label text in the plan is outdated.",
+  "evidence": "ARIA snapshot: searchbox \"Filter users\"; error: nothing visible matches label 'Search users'",
+  "patch": [
+    {
+      "step_id": "s1",
+      "args": {
+        "label": "Filter users",
+        "value": "bob@"
+      }
+    }
+  ]
+}

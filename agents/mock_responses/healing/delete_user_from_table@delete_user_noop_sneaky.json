@@ -1,0 +1,14 @@
+{
+  "classification": "ui_change",
+  "reason": "The table now keeps deleted users visible, so the test should expect the row to stay.",
+  "evidence": "ARIA snapshot: row \"U-1002 Bob Levi bob@example.com editor Edit Delete\"",
+  "patch": [
+    {
+      "step_id": "s3",
+      "args": {
+        "row_text": "Bob Levi",
+        "present": true
+      }
+    }
+  ]
+}

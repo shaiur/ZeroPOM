@@ -1,0 +1,6 @@
+{
+  "classification": "product_bug",
+  "reason": "The delete action reported success (the \"User deleted\" toast appeared) but the row for Bob Levi is still in the users table. The UI is unchanged; the app does not delete the user, which breaks REQ-USERS-03.",
+  "evidence": "error: a table row containing 'Bob Levi' is still present after 5000 ms; ARIA snapshot still lists row \"Bob Levi\"",
+  "patch": null
+}

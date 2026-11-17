@@ -354,7 +354,7 @@ def reflect(
     print_fn=print,
 ) -> int:
     """The whole reflection round; choice is "approve", "reject" or None (ask). Returns an exit code."""
-    records = read_feedback(feedback_path)
+    records = [record for record in read_feedback(feedback_path) if record.get("source") != "healing"]  # generator feedback only
     gaps = catalog_gaps(records)
     reports_dir = Path(reports_dir)
     reports_dir.mkdir(parents=True, exist_ok=True)

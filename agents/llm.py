@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 MAX_INPUT_CHARS = 16_000
-PURPOSES = ("std", "plan", "reflection")
+PURPOSES = ("std", "plan", "reflection", "healing")
 
 MOCK_DIR = Path(__file__).parent / "mock_responses"
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
@@ -76,7 +76,7 @@ def announce_backend() -> None:
 def complete(system: str, user: str, *, purpose: str, key: str) -> str:
     """Ask the configured LLM backend and return its text answer.
 
-    purpose: "std", "plan" or "reflection". key: identifies the request for mock lookup, e.g. "REQ-USERS-04";
+    purpose: "std", "plan", "reflection" or "healing". key: identifies the request for mock lookup, e.g. "REQ-USERS-04";
     a version suffix like "REQ-USERS-04@v2" falls back to the unversioned mock file when there is no versioned one.
     Raises ValueError when the input exceeds the budget, before any backend is called.
     """

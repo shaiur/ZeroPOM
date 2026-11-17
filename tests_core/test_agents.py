@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agents import generator_agent, llm, reflection_agent
+from agents import generator_agent, healing_agent, llm, reflection_agent
 from engine import mutation_check
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -1137,10 +1137,11 @@ def cli_runs(tmp_path: Path, monkeypatch) -> dict:
         "reflection": lambda: reflection_agent.main(["--reject", "--feedback", str(tmp_path / "f.jsonl"), "--skill", str(skill),
                                                      "--reports", str(tmp_path / "reports")]),  # fmt: skip
         "round 2": run_round2.main,
+        "healing": lambda: healing_agent.main(["--only", "no_such_test", "--feedback", str(tmp_path / "f.jsonl")]),  # unknown id: stops early
     }
 
 
-@pytest.mark.parametrize("cli", ["generator", "review gate", "reflection", "round 2"])
+@pytest.mark.parametrize("cli", ["generator", "review gate", "reflection", "round 2", "healing"])
 @pytest.mark.parametrize("backend", ["mock", "openrouter"])
 def test_every_agent_cli_prints_the_backend_line_to_stderr_first(cli, backend, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ZEROPOM_LLM", backend)

@@ -36,7 +36,7 @@ SKILL_PATH = ROOT / "skills" / "generator_skill.md"
 MUTATION_SUFFIX = ".mutation.json"  # candidates/<test_id>.mutation.json: the candidate's mutation check
 
 DECISIONS = ("approved", "edited", "rejected", "auto_rejected")
-CATEGORIES = (
+REVIEW_CATEGORIES = (  # what a reviewer picks from in the review gate
     "wrong_block",
     "missing_assertion",
     "wrong_locator",
@@ -48,6 +48,17 @@ CATEGORIES = (
     "invalid_plan",
     "other",
 )
+# Written by the healing agent (agents/healing_agent.py, records with "source": "healing").
+HEALING_CATEGORIES = (
+    "ui_change",
+    "product_bug",
+    "locator_in_macro",
+    "flaky",
+    "not_healable",
+    "unsafe_patch",
+    "invalid_patch",
+)
+CATEGORIES = REVIEW_CATEGORIES + HEALING_CATEGORIES  # the closed list of every feedback category
 # Words accepted in a decisions file (and what they record).
 _DECISION_WORDS = {
     "approve": "approved", "approved": "approved",
@@ -374,12 +385,12 @@ def edit_in_editor(text: str, test_id: str) -> str:
 
 
 def _ask_category(input_fn, print_fn) -> str:
-    for number, name in enumerate(CATEGORIES, start=1):
+    for number, name in enumerate(REVIEW_CATEGORIES, start=1):
         print_fn(f"  {number}. {name}")
     while True:
-        answer = input_fn(f"Category (1-{len(CATEGORIES)}): ").strip()
-        if answer.isdigit() and 1 <= int(answer) <= len(CATEGORIES):
-            return CATEGORIES[int(answer) - 1]
+        answer = input_fn(f"Category (1-{len(REVIEW_CATEGORIES)}): ").strip()
+        if answer.isdigit() and 1 <= int(answer) <= len(REVIEW_CATEGORIES):
+            return REVIEW_CATEGORIES[int(answer) - 1]
         print_fn("  Please type one of the numbers above.")
 
 
