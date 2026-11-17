@@ -1,6 +1,7 @@
-"""Root conftest: every fixture for tests_core/ and generated_tests/ lives here.
+"""Root conftest: every fixture for tests_core/ and the generated tests lives here.
 
-Generated tests contain no setup code; they only request these fixtures.
+Generated tests contain no setup code; they only request these fixtures. They are not part of the
+repository: pytest_sessionstart rebuilds .zeropom_cache/ from plans/*.json at the start of every session.
 """
 
 import json
@@ -22,10 +23,35 @@ os.environ[ALLOW_ENV] = "1"
 
 from agents.llm import setting  # noqa: E402
 from demo_app.server import VALID_PASSWORD, VALID_USERNAME, app  # noqa: E402
+from engine.transpiler import CACHE_DIR, PLANS_DIR, build_cache  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent
+SKIP_BUILD_ENV = "ZEROPOM_SKIP_CACHE_BUILD"  # set for pytest subprocesses that must not touch the cache (mutation check)
+# pytest.ini's testpaths are expanded before pytest_sessionstart runs, and a path that does not exist
+# is dropped silently: without this, a deleted cache would mean "run no generated tests at all".
+# The folder only has to exist here; pytest_sessionstart fills it before collection starts.
+(ROOT / CACHE_DIR).mkdir(exist_ok=True)
 
 SERVER_START_TIMEOUT_S = 10
 READY_SCRIPT = "document.body.dataset.ready === 'true'"
 CHROMIUM_EXE_ENV = "ZEROPOM_CHROMIUM_EXE"
+
+
+def pytest_sessionstart(session):
+    """Rebuild .zeropom_cache/ from plans/*.json before pytest collects anything.
+
+    The cache is cleaned first, so a removed plan leaves no test behind. An invalid plan stops the
+    session here (usage error, exit code 4) and is named with its error lines: no plan is ever skipped.
+    Skipped when SKIP_BUILD_ENV is set: the mutation check's pytest subprocesses run in parallel with
+    each other and with the session that started them, and must not rebuild the cache under it.
+    """
+    if os.environ.get(SKIP_BUILD_ENV):
+        return
+    problems = build_cache(ROOT / PLANS_DIR, ROOT / CACHE_DIR)
+    if problems:
+        lines = [f"{name}: {line}" for name, errors in problems.items() for line in errors]
+        header = f"{len(problems)} plan(s) cannot be transpiled; no test is run until they are fixed:"
+        raise pytest.UsageError("\n".join([header, *lines]))
 
 
 def bound_socket() -> socket.socket:

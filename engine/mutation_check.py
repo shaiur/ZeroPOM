@@ -4,12 +4,14 @@ A test runs once against the healthy app, then once per relevant mutant: the del
 demo_app/mutants.py that list the test's requirement in their "requirements".
 A mutant is killed when the test fails against it, and survives when the test still passes.
 
-    python -m engine.mutation_check [--plans plans] [--tests generated_tests] [--only <test_id> ...]
+    python -m engine.mutation_check [--plans plans] [--only <test_id> ...]
 
-Every run is `python -m pytest <file> -q` in a subprocess with the current interpreter and
-ZEROPOM_MUTANT set (or unset for the healthy run). The test file is copied into a scratch folder
-inside the project first, so the root conftest (fixtures, mutation switch) applies to it even when
-the file lives elsewhere (e.g. a temporary transpiled candidate). The scratch folder is removed after.
+The CLI works from the JSON plans: each one is transpiled into a temporary folder (never into
+.zeropom_cache/, which a running pytest session owns). Every run is `python -m pytest <file> -q` in a
+subprocess with the current interpreter and ZEROPOM_MUTANT set (or unset for the healthy run). The
+test file is copied into a scratch folder inside the project first, so the root conftest (fixtures,
+mutation switch) applies to it even when the file lives elsewhere. The scratch folder is removed after.
+The subprocess sets ZEROPOM_SKIP_CACHE_BUILD, so it never rebuilds the cache under a parallel run.
 """
 
 import argparse
@@ -24,15 +26,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from demo_app.mutants import MUTANT_ENV, MUTANTS
+from engine.transpiler import transpile
 
 ROOT = Path(__file__).resolve().parent.parent
 PLANS_DIR = ROOT / "plans"
-TESTS_DIR = ROOT / "generated_tests"
 REPORT_PATH = ROOT / "reports" / "mutation_report.md"
 
 VERDICTS = ("fails_on_healthy", "empty_test", "weak", "strong", "not_measurable")
 DEFAULT_WORKERS = 3  # mutants of one test run in parallel; no requirement has more than three
 RUN_TIMEOUT_S = 300
+SKIP_BUILD_ENV = "ZEROPOM_SKIP_CACHE_BUILD"  # same name as in the root conftest
 SCRATCH_PREFIX = ".mutation_"  # git-ignored scratch folders in the project root
 MAX_EXCERPT_CHARS = 1_500  # tail of the pytest output kept when the healthy run fails
 
@@ -54,6 +57,7 @@ def survivor_warnings(survived: list[str]) -> list[str]:
 def _run_pytest(test_file: Path, mutant: str | None, scratch: Path) -> subprocess.CompletedProcess:
     """One pytest run of one file, against the healthy app (mutant None) or one mutant."""
     env = {name: value for name, value in os.environ.items() if name != MUTANT_ENV}
+    env[SKIP_BUILD_ENV] = "1"
     if mutant is not None:
         env[MUTANT_ENV] = mutant
     output_dir = scratch / f"output-{mutant or 'healthy'}"
@@ -185,7 +189,6 @@ def render_report(rows: list[tuple[str, dict]]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m engine.mutation_check", description=__doc__.splitlines()[0])
     parser.add_argument("--plans", default=str(PLANS_DIR), help="folder with <test_id>.json plans (default: %(default)s)")
-    parser.add_argument("--tests", default=str(TESTS_DIR), help="folder with generated tests (default: %(default)s)")
     parser.add_argument("--only", nargs="+", metavar="TEST_ID", help="check only these tests")
     parser.add_argument("--report", default=str(REPORT_PATH), help="Markdown report to write (default: %(default)s)")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="parallel mutant runs (default: %(default)s)")
@@ -206,11 +209,14 @@ def main(argv: list[str] | None = None) -> int:
     rows = []
     for number, plan_path in enumerate(plan_files, start=1):
         test_id = plan_path.stem
-        requirement_id = json.loads(plan_path.read_text(encoding="utf-8"))["requirement_id"]
-        test_file = Path(options.tests) / f"test_{test_id}.py"
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        requirement_id = plan["requirement_id"]
         try:
-            result = run_mutation_check(test_file, requirement_id, workers=options.workers)
-        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            with tempfile.TemporaryDirectory() as folder:
+                test_file = Path(folder) / f"test_{test_id}.py"
+                test_file.write_bytes(transpile(plan).encode("utf-8"))
+                result = run_mutation_check(test_file, requirement_id, workers=options.workers)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
             print(f"[{number}/{len(plan_files)}] {test_id}: ERROR {exc}")
             return 1
         rows.append((test_id, result))

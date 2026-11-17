@@ -6,6 +6,9 @@ test-results/
 allure-results/
 allure-report/
 
+# Generated tests: ephemeral build output, rebuilt from plans/ at every pytest session
+.zeropom_cache/
+
 # Secrets and staging (never committed)
 .env
 candidates/

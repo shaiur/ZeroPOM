@@ -1,7 +1,7 @@
 """Tests for the Step 4a agents: PRD split, LLM backends, generator and review gate.
 
 Everything runs in mock mode and never touches the network or the real std/, candidates/,
-plans/, generated_tests/ or feedback/ folders (all outputs go to tmp_path).
+plans/ or feedback/ folders (all outputs go to tmp_path).
 """
 
 import io
@@ -192,7 +192,8 @@ def test_the_committed_demo_round_2_is_consistent():
     assert added[2]["mutation"]["killed"] == ["cart_clear_ignored"]  # the badge shows "Cart (…)" until the cart has loaded
     for name in ("delete_user_removes_row", "cart_two_products_counted", "cart_clear_resets_badge"):
         plan = round2 / "plans" / f"{name}.json"
-        assert (round2 / "generated_tests" / f"test_{name}.py").read_text(encoding="utf-8") == transpiler.transpile(load(plan))
+        assert transpiler.transpile(load(plan))  # the plan is the only artifact; its test code is build output
+    assert not (round2 / "generated_tests").exists()
     metrics_text = (PROJECT / "reports" / "metrics.md").read_text(encoding="utf-8")
     assert metrics_text.startswith(
         "# Learning metrics\n\n> Round 2 uses scripted mock answers. It demonstrates the mechanism, not real learning. "
@@ -721,10 +722,9 @@ from engine import transpiler  # noqa: E402
 
 
 def gate_dirs(tmp_path: Path) -> dict:
-    """Output folders of the review gate (keyword arguments of approve/decide/apply_decisions)."""
+    """Output folders of the review gate (keyword arguments of decide/apply_decisions)."""
     return {
         "plans_dir": tmp_path / "plans",
-        "tests_dir": tmp_path / "generated_tests",
         "feedback_path": tmp_path / "feedback" / "feedback.jsonl",
         "skill_path": v1_skill(tmp_path),
     }
@@ -795,7 +795,7 @@ def test_step_diff_of_identical_plans_is_empty_and_notices_a_reorder():
     assert review_gate.format_diff(diff) == "  (no differences)"
 
 
-def test_approve_writes_plan_and_test_removes_the_candidate_and_passes_the_guard(tmp_path):
+def test_approve_writes_only_the_plan_removes_the_candidate_and_the_plan_transpiles(tmp_path):
     candidates = tmp_path / "candidates"
     candidates.mkdir()
     plan = good_plan("approved_plan")
@@ -803,17 +803,18 @@ def test_approve_writes_plan_and_test_removes_the_candidate_and_passes_the_guard
     candidate.write_text(json.dumps(plan), encoding="utf-8")
     dirs = gate_dirs(tmp_path)
 
-    plan_path, test_path = review_gate.approve(candidate, plan, plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+    plan_path = review_gate.approve(candidate, plan, plans_dir=dirs["plans_dir"])
 
     assert plan_path == tmp_path / "plans" / "approved_plan.json"
-    assert test_path == tmp_path / "generated_tests" / "test_approved_plan.py"
     assert load(plan_path) == plan
     assert not candidate.exists()
-    source = test_path.read_text(encoding="utf-8")
+    # Nothing but the plan is written: no test code, no cache.
+    assert [path.name for path in dirs["plans_dir"].iterdir()] == ["approved_plan.json"]
+    assert not list(tmp_path.rglob("test_*"))
+    source = transpiler.transpile(load(plan_path))
     assert transpiler.guard_generated_source(source) == []
     assert "def test_approved_plan(logged_in_page):" in source
-    # The generated file is exactly what the transpiler produces today: --check is clean.
-    assert transpiler.main(["--plans", str(dirs["plans_dir"]), "--out", str(dirs["tests_dir"]), "--check"]) == 0
+    assert transpiler.main(["--plans", str(dirs["plans_dir"]), "--check"]) == 0
 
 
 def test_approve_refuses_an_invalid_plan_a_renamed_plan_and_an_existing_plan(tmp_path):
@@ -826,16 +827,16 @@ def test_approve_refuses_an_invalid_plan_a_renamed_plan_and_an_existing_plan(tmp
     broken = good_plan("some_plan")
     broken["steps"][0]["action"] = "ui.nope"
     with pytest.raises(ValueError, match="unknown action 'ui.nope'"):
-        review_gate.approve(candidate, broken, plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+        review_gate.approve(candidate, broken, plans_dir=dirs["plans_dir"])
     with pytest.raises(ValueError, match="must stay 'some_plan'"):
-        review_gate.approve(candidate, good_plan("renamed"), plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+        review_gate.approve(candidate, good_plan("renamed"), plans_dir=dirs["plans_dir"])
     assert candidate.exists()
     assert not dirs["plans_dir"].exists() or list(dirs["plans_dir"].glob("*.json")) == []  # nothing half-written
 
-    review_gate.approve(candidate, good_plan("some_plan"), plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+    review_gate.approve(candidate, good_plan("some_plan"), plans_dir=dirs["plans_dir"])
     candidate.write_text(json.dumps(good_plan("some_plan")), encoding="utf-8")
     with pytest.raises(ValueError, match="already exists"):
-        review_gate.approve(candidate, good_plan("some_plan"), plans_dir=dirs["plans_dir"], tests_dir=dirs["tests_dir"])
+        review_gate.approve(candidate, good_plan("some_plan"), plans_dir=dirs["plans_dir"])
 
 
 def test_preview_shows_the_std_and_the_transpiled_python(tmp_path):
@@ -933,13 +934,13 @@ def test_decisions_mode_approve_edit_and_reject_make_three_correct_records(tmp_p
         assert record["requirement_id"] in ("REQ-AUTH-02", "REQ-USERS-03")
         assert record["timestamp"].endswith("Z")
         assert record["errors"] is None
-    # Files: approved + edited are in plans/ and generated_tests/, the rejected one is parked.
+    # Files: approved + edited are in plans/ (and nowhere else), the rejected one is parked.
     assert sorted(path.stem for path in dirs["plans_dir"].glob("*.json")) == ["delete_user_confirmation", "login_wrong_password_shows_error"]
     assert load(dirs["plans_dir"] / "delete_user_confirmation.json") == edited_delete
-    assert (dirs["tests_dir"] / "test_delete_user_confirmation.py").is_file()
+    assert not list(tmp_path.rglob("test_*.py"))  # the review gate never writes test code
     assert (candidates / "rejected" / "login_unknown_user_shows_error.json").is_file()
     assert review_gate.list_candidates(candidates) == []
-    assert transpiler.main(["--plans", str(dirs["plans_dir"]), "--out", str(dirs["tests_dir"]), "--check"]) == 0
+    assert transpiler.main(["--plans", str(dirs["plans_dir"]), "--check"]) == 0
     assert len(lines) == 3
 
 
@@ -962,7 +963,7 @@ def test_decisions_mode_reports_bad_decisions_and_carries_on(tmp_path, capsys):
     )
     exit_code = review_gate.main(
         ["--decisions", str(decisions), "--candidates", str(candidates), "--plans", str(dirs["plans_dir"]),
-         "--tests", str(dirs["tests_dir"]), "--feedback", str(dirs["feedback_path"])]
+         "--feedback", str(dirs["feedback_path"])]
     )  # fmt: skip
     out = capsys.readouterr().out
 

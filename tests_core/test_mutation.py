@@ -16,9 +16,15 @@ from playwright.sync_api import expect
 
 from blocks import ui_blocks
 from demo_app.mutants import ALLOW_ENV, MAX_MUTANTS, MUTANTS
+from engine.transpiler import transpile_file
 
 PROJECT = Path(__file__).resolve().parent.parent
 READY_SCRIPT = "document.body.dataset.ready === 'true'"
+
+
+def transpiled_plan(tmp_path: Path, test_id: str) -> Path:
+    """The test file of a real plan, transpiled into tmp_path (generated tests are build output, not files in git)."""
+    return transpile_file(PROJECT / "plans" / f"{test_id}.json", tmp_path)
 
 
 def set_mutant(api, name: str | None) -> None:
@@ -236,7 +242,6 @@ def test_the_healthy_app_ignores_a_missing_switch(app_page, monkeypatch):
 
 from engine import mutation_check  # noqa: E402
 from engine.mutation_check import relevant_mutants, render_report, run_mutation_check  # noqa: E402
-from engine.transpiler import transpile_file  # noqa: E402
 
 
 def write_test(tmp_path: Path, test_id: str, requirement_id: str, steps: list[dict], start: str = "logged_in") -> Path:
@@ -270,8 +275,8 @@ def test_survivor_warnings_use_the_mutant_descriptions():
 
 
 @pytest.mark.slow
-def test_a_strong_existing_test_kills_every_relevant_mutant():
-    result = run_mutation_check(PROJECT / "generated_tests" / "test_login_wrong_password_shows_error.py", "REQ-AUTH-02")
+def test_a_strong_existing_test_kills_every_relevant_mutant(tmp_path):
+    result = run_mutation_check(transpiled_plan(tmp_path, "login_wrong_password_shows_error"), "REQ-AUTH-02")
 
     assert result["verdict"] == "strong"
     assert result["healthy_passed"] is True
@@ -361,8 +366,8 @@ def test_a_plan_that_fails_on_the_healthy_app_runs_no_mutant(tmp_path, monkeypat
 
 
 @pytest.mark.slow
-def test_a_requirement_without_mutants_is_not_measurable():
-    result = run_mutation_check(PROJECT / "generated_tests" / "test_account_menu_profile.py", "REQ-NAV-01")
+def test_a_requirement_without_mutants_is_not_measurable(tmp_path):
+    result = run_mutation_check(transpiled_plan(tmp_path, "account_menu_profile"), "REQ-NAV-01")
 
     assert result["verdict"] == "not_measurable"
     assert result["healthy_passed"] is True
@@ -372,7 +377,7 @@ def test_a_requirement_without_mutants_is_not_measurable():
 def test_bad_inputs_are_refused_before_running(tmp_path):
     with pytest.raises(FileNotFoundError):
         run_mutation_check(tmp_path / "test_missing.py", "REQ-USERS-01")
-    existing = PROJECT / "generated_tests" / "test_account_menu_profile.py"
+    existing = transpiled_plan(tmp_path, "account_menu_profile")
     with pytest.raises(ValueError, match="unknown mutant"):
         run_mutation_check(existing, "REQ-NAV-01", mutants=["no_such_bug"])
 
@@ -556,7 +561,7 @@ def test_the_feedback_record_carries_the_mutation_result_and_the_result_file_is_
     dirs = gen_dirs(tmp_path)
     generator_agent.generate_plans("REQ-USERS-03", std("REQ-USERS-03"), **dirs)
     candidate = dirs["candidates_dir"] / "delete_user_confirmation.json"
-    gate = {"plans_dir": tmp_path / "plans", "tests_dir": tmp_path / "tests", "feedback_path": dirs["feedback_path"],
+    gate = {"plans_dir": tmp_path / "plans", "feedback_path": dirs["feedback_path"],
             "skill_path": dirs["skill_path"]}  # fmt: skip
 
     record = review_gate.decide(candidate, "approved", **gate)
@@ -625,8 +630,8 @@ def test_a_broken_check_keeps_the_candidate_unchecked(tmp_path, offline_llm, mon
 
 @pytest.mark.slow
 @pytest.mark.parametrize("test_id", ["valid_login_shows_welcome", "login_through_cookie_overlay"])
-def test_the_auth_01_tests_are_no_longer_empty_tests(test_id):
-    result = run_mutation_check(PROJECT / "generated_tests" / f"test_{test_id}.py", "REQ-AUTH-01")
+def test_the_auth_01_tests_are_no_longer_empty_tests(tmp_path, test_id):
+    result = run_mutation_check(transpiled_plan(tmp_path, test_id), "REQ-AUTH-01")
 
     assert result["relevant"] == ["login_ignored"]
     assert result["verdict"] == "strong", result["warnings"]  # before: empty_test against auth_error_hidden

@@ -30,7 +30,6 @@ def prepare() -> dict:
         "std": ROUND / "std",
         "candidates": ROUND / "candidates",
         "plans": ROUND / "plans",
-        "tests": ROUND / "generated_tests",
     }
     paths["feedback"].parent.mkdir(parents=True)
     paths["skill"].parent.mkdir(parents=True)
@@ -61,7 +60,7 @@ def run_round(paths: dict) -> int:
     print("\n== 3/4 review (demo/review_decisions_v2.json)")
     if review_gate.main([
         "--decisions", str(ROOT / "demo" / "review_decisions_v2.json"), "--candidates", paths["candidates"],
-        "--plans", paths["plans"], "--tests", paths["tests"], "--std-dir", paths["std"],
+        "--plans", paths["plans"], "--std-dir", paths["std"],
         "--feedback", paths["feedback"], "--skill", paths["skill"],
     ]):  # fmt: skip
         return 1

@@ -4,8 +4,9 @@
     python -m agents.review_gate --decisions file.json    # non-interactive (demos, tests)
 
 Every decision becomes one line in feedback/feedback.jsonl: the raw material for learning
-which mistakes the generator makes. Approved and edited plans are written to plans/ and
-transpiled into generated_tests/.
+which mistakes the generator makes. Approved and edited plans are written to plans/ and nowhere
+else: the JSON plan is the only source of truth, the test code is rebuilt from it in .zeropom_cache/
+at every pytest session. The preview shows that code, transpiled in memory.
 
 The preview shows the generator's mutation check (candidates/<test_id>.mutation.json) before the
 reviewer decides; the feedback record keeps it in its "mutation" field (null if it was skipped).
@@ -24,11 +25,10 @@ from pathlib import Path
 from agents import llm
 from engine.mutation_check import format_result
 from engine.schema import plan_errors
-from engine.transpiler import transpile, transpile_file
+from engine.transpiler import transpile
 
 ROOT = Path(__file__).resolve().parent.parent
 PLANS_DIR = ROOT / "plans"
-TESTS_DIR = ROOT / "generated_tests"
 STD_DIR = ROOT / "std"
 CANDIDATES_DIR = ROOT / "candidates"
 FEEDBACK_PATH = ROOT / "feedback" / "feedback.jsonl"
@@ -225,10 +225,11 @@ def format_diff(diff: dict) -> str:
 # --- decisions ------------------------------------------------------------------
 
 
-def approve(candidate, plan: dict, *, plans_dir=PLANS_DIR, tests_dir=TESTS_DIR) -> tuple[Path, Path]:
-    """Validate, write plans/<test_id>.json, transpile it into tests_dir and remove the candidate.
+def approve(candidate, plan: dict, *, plans_dir=PLANS_DIR) -> Path:
+    """Validate, write plans/<test_id>.json and remove the candidate. Returns the plan path.
 
-    Returns (plan_path, test_path). Nothing is written if the plan is invalid.
+    Only the plan is written; the test code is build output (see engine/transpiler.py). The plan must
+    transpile and pass the guard first, so nothing is written if it would not become a valid test.
     """
     candidate = Path(candidate)
     errors = plan_errors(plan)
@@ -240,17 +241,16 @@ def approve(candidate, plan: dict, *, plans_dir=PLANS_DIR, tests_dir=TESTS_DIR) 
     plan_path = Path(plans_dir) / f"{test_id}.json"
     if plan_path.exists():
         raise ValueError(f"a plan named {test_id} already exists in {Path(plans_dir).as_posix()}/; it was not overwritten")
+    try:
+        transpile(plan)
+    except RuntimeError as exc:  # the transpiler's own guard rejected its output
+        raise ValueError(f"the plan does not become a valid test: {exc}") from exc
 
     plan_path.parent.mkdir(parents=True, exist_ok=True)
     plan_path.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    try:
-        test_path = transpile_file(plan_path, tests_dir)
-    except Exception:
-        plan_path.unlink()  # never leave a plan without its test
-        raise
     candidate.unlink(missing_ok=True)
     mutation_path(candidate).unlink(missing_ok=True)  # its result lives on in the feedback record
-    return plan_path, test_path
+    return plan_path
 
 
 def reject_candidate(candidate) -> Path:
@@ -271,7 +271,6 @@ def decide(
     note: str = "",
     edited_plan: dict | None = None,
     plans_dir=PLANS_DIR,
-    tests_dir=TESTS_DIR,
     feedback_path=FEEDBACK_PATH,
     skill_path=SKILL_PATH,
 ) -> dict:
@@ -294,7 +293,7 @@ def decide(
     }
     paths = ()
     if decision == "approved":
-        paths = approve(candidate, generated, plans_dir=plans_dir, tests_dir=tests_dir)
+        paths = (approve(candidate, generated, plans_dir=plans_dir),)
         record["approved_plan"] = generated
     elif decision == "edited":
         if edited_plan is None:
@@ -302,7 +301,7 @@ def decide(
         diff = step_diff(generated, edited_plan)
         if edited_plan == generated:
             raise ValueError("the edited plan is identical to the generated one; approve it instead")
-        paths = approve(candidate, edited_plan, plans_dir=plans_dir, tests_dir=tests_dir)
+        paths = (approve(candidate, edited_plan, plans_dir=plans_dir),)
         record.update(approved_plan=edited_plan, diff=diff)
     else:
         reject_candidate(candidate)
@@ -472,14 +471,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--decisions", help="apply this JSON list of decisions instead of asking")
     parser.add_argument("--candidates", default=str(CANDIDATES_DIR), help="staging folder (default: %(default)s)")
     parser.add_argument("--plans", default=str(PLANS_DIR), help="approved plans (default: %(default)s)")
-    parser.add_argument("--tests", default=str(TESTS_DIR), help="generated tests (default: %(default)s)")
     parser.add_argument("--std-dir", default=str(STD_DIR), help="STD files shown in the preview (default: %(default)s)")
     parser.add_argument("--feedback", default=str(FEEDBACK_PATH), help="feedback file (default: %(default)s)")
     parser.add_argument("--skill", default=str(SKILL_PATH), help="skill whose version is recorded (default: %(default)s)")
     options = parser.parse_args(argv)
     llm.announce_backend()
     dirs = {
-        "plans_dir": options.plans, "tests_dir": options.tests,
+        "plans_dir": options.plans,
         "feedback_path": options.feedback, "skill_path": options.skill,
     }  # fmt: skip
 
