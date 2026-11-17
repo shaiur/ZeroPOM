@@ -644,7 +644,7 @@ def record_healing(feedback_path, **fields) -> dict:
         "category": fields.pop("category"),
         "scenario": None, "classification": None, "reason": "", "evidence": "", "failure": None,
         "original_plan": None, "patched_plan": None, "diff": None, "assertion_changes": [],
-        "problems": [], "validation": None, "report": None,
+        "problems": [], "validation": None, "written": None,
     }  # fmt: skip
     unknown = set(fields) - set(record)
     if unknown:
@@ -710,13 +710,14 @@ def heal_failure(failure: dict, *, plan: dict, plan_path: Path, env: dict, scena
     if classification == "product_bug":
         ignored = " (the patch it returned was ignored)" if answer["patch"] else ""
         path = write_report(reports_dir, f"{test_id}_bug_report.md", bug_report(failure=failure, plan=plan, answer=answer, scenario=scenario))
-        return finish("reported", "product_bug", f"PRODUCT BUG{ignored}; no patch, plan unchanged -> {shown_path(path)}", **said, report=shown_path(path))
+        return finish("reported", "product_bug", f"PRODUCT BUG{ignored}; no patch, plan unchanged -> {shown_path(path)}", **said, written=shown_path(path))
     if classification == "locator_in_macro":
         text = engineer_task(failure=failure, answer=answer, scenario=scenario, plans=plans)
         path = write_report(reports_dir, f"{test_id}_engineer_task.md", text)
-        return finish("reported", "locator_in_macro", f"LOCATOR IN MACRO {failure.get('action')}; engineer task -> {shown_path(path)}", **said, report=shown_path(path))
+        return finish("reported", "locator_in_macro", f"LOCATOR IN MACRO {failure.get('action')}; engineer task -> {shown_path(path)}", **said, written=shown_path(path))
     if classification == "unknown":
-        return finish("reported", "other", f"UNKNOWN: {answer['reason']}", **said)
+        ignored = " (the patch it returned was ignored)" if answer["patch"] else ""
+        return finish("reported", "other", f"UNKNOWN{ignored}: {answer['reason']}", **said)
 
     # ui_change: policy, then validation, then the human.
     original_text = plan_path.read_text(encoding="utf-8")
@@ -753,7 +754,7 @@ def heal_failure(failure: dict, *, plan: dict, plan_path: Path, env: dict, scena
         return finish("auto_rejected", "invalid_patch", f"NOT WRITTEN: {shown_path(plan_path)} changed while healing",
                       **shared, problems=["the plan file changed while healing"])  # fmt: skip
     plan_path.write_bytes(plan_text(patched).encode("utf-8"))
-    return finish("approved", "ui_change", f"APPROVED -> {shown_path(plan_path)} (the only file written)", **shared)
+    return finish("approved", "ui_change", f"APPROVED -> {shown_path(plan_path)} (the only file written)", **shared, written=shown_path(plan_path))
 
 
 # --- the whole run ------------------------------------------------------------------------------
@@ -779,6 +780,10 @@ def summary_lines(scenario: str, ran: int, outcomes: list[dict]) -> list[str]:
         label = outcome["category"] if outcome["decision"] == "reported" else f"{outcome['category']} {outcome['decision']}"
         counts[label] = counts.get(label, 0) + 1
     lines += [f"  {label}: {count}" for label, count in sorted(counts.items())] or ["  nothing to heal"]
+    written = [outcome["written"] for outcome in outcomes if outcome.get("written")]
+    if written:
+        lines.append("Files written:")
+        lines += [f"  {path}" for path in written]
     return lines
 
 

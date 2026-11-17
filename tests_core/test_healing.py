@@ -796,3 +796,20 @@ def test_tripwire_the_healing_agent_never_opens_generated_code():
     assert not [text for text in strings if ".zeropom_cache" in text or ".py" in text]
     assert not names & {"CACHE_DIR", "step_for_line", "build_cache", "transpile_with_map"}
     assert not calls & {"open", "exec", "eval", "compile"}
+
+
+def test_unknown_never_applies_a_returned_patch_and_the_summary_lists_written_files(tmp_path, offline, monkeypatch):
+    monkeypatch.setattr(llm, "complete", lambda *a, **k: json.dumps(
+        {"classification": "unknown", "reason": "unclear", "evidence": "", "patch": [{"step_id": "s1", "args": {"label": "X", "value": "Alice"}}]}))
+    dirs = outputs(tmp_path)
+    copy_plan(dirs, SEARCH_ID)
+    before = tree_hashes(dirs["plans"])
+    printed = []
+    outcome = heal_one(dirs, failure_for(SEARCH_ID), env=UI_ENV, passes=sequence(False), printed=printed)
+    assert (outcome["category"], outcome["patched_plan"], outcome["written"]) == ("other", None, None)
+    assert "the patch it returned was ignored" in printed[0]
+    assert tree_hashes(dirs["plans"]) == before
+
+    lines = healing_agent.summary_lines("s", 3, [outcome, {"decision": "approved", "category": "ui_change", "written": "plans/a.json"}])
+    assert lines == ["Healing summary (scenario s): 3 test(s) run, 2 failure(s)", "  other: 1", "  ui_change approved: 1",
+                     "Files written:", "  plans/a.json"]  # fmt: skip
