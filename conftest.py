@@ -84,12 +84,26 @@ def bound_socket() -> socket.socket:
     return sock
 
 
+CONNECTION_ATTEMPTS = 3  # see post_json
+
+
 def post_json(url: str, payload: dict | None = None) -> dict:
-    """POST a JSON body with the standard library and return the decoded response."""
+    """POST a JSON body with the standard library and return the decoded response.
+
+    A fresh connection to the in-process uvicorn server is occasionally reset or aborted by the OS on
+    Windows (WinError 10054 / 10053, about 1 in 2,500 requests, measured with 5,000 consecutive
+    /api/reset calls). The calls made here (reset, mutation and UI-change switches, login) are safe to
+    repeat, so such a reset is retried; every other error, and a third reset, still fails the test.
+    """
     data = json.dumps(payload or {}).encode()
-    request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=5) as response:
-        return json.loads(response.read())
+    for attempt in range(1, CONNECTION_ATTEMPTS + 1):
+        request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.loads(response.read())
+        except (ConnectionResetError, ConnectionAbortedError):
+            if attempt == CONNECTION_ATTEMPTS:
+                raise
 
 
 def wait_until_healthy(base_url: str, timeout_s: float) -> bool:

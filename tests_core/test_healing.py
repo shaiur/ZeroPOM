@@ -813,3 +813,47 @@ def test_unknown_never_applies_a_returned_patch_and_the_summary_lists_written_fi
     lines = healing_agent.summary_lines("s", 3, [outcome, {"decision": "approved", "category": "ui_change", "written": "plans/a.json"}])
     assert lines == ["Healing summary (scenario s): 3 test(s) run, 2 failure(s)", "  other: 1", "  ui_change approved: 1",
                      "Files written:", "  plans/a.json"]  # fmt: skip
+
+
+# --- regression: a reset connection in the harness's POST helper ---------------------------------
+
+
+def test_post_json_retries_a_reset_connection_but_not_other_errors_and_gives_up_after_three(monkeypatch):
+    """Intermittent WinError 10054 on /api/reset in the autouse fixture failed an unrelated test once per few runs."""
+    import io
+    import urllib.error
+    import urllib.request
+
+    import conftest
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def run(failures):
+        calls = []
+
+        def fake_urlopen(request, timeout=None):
+            calls.append(request.full_url)
+            if len(calls) <= len(failures):
+                raise failures[len(calls) - 1]
+            return Response(b'{"status": "reset"}')
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        return calls
+
+    calls = run([ConnectionResetError(10054, "reset"), ConnectionAbortedError(10053, "aborted")])
+    assert conftest.post_json("http://x/api/reset") == {"status": "reset"} and len(calls) == 3
+
+    calls = run([ConnectionResetError(10054, "reset")] * 3)
+    with pytest.raises(ConnectionResetError):
+        conftest.post_json("http://x/api/reset")
+    assert len(calls) == 3
+
+    calls = run([urllib.error.URLError("refused")])
+    with pytest.raises(urllib.error.URLError):
+        conftest.post_json("http://x/api/reset")
+    assert len(calls) == 1
