@@ -4,6 +4,7 @@ Everything runs in mock mode and never touches the network or the real std/, can
 plans/ or feedback/ folders (all outputs go to tmp_path).
 """
 
+import hashlib
 import io
 import json
 import re
@@ -502,6 +503,64 @@ def test_mock_generation_can_be_limited_to_chosen_requirements(tmp_path):
     assert (summary["requirements"], summary["staged"]) == (1, 2)
     with pytest.raises(ValueError, match="unknown requirement"):
         generator_agent.run(PRD_PATH, ["REQ-NOPE-01"], std_dir=tmp_path / "std", **work_dirs(tmp_path))
+
+
+def std_run_args(tmp_path: Path, *flags: str) -> list[str]:
+    return [
+        "--prd", str(PRD_PATH), "--req", "REQ-USERS-04", "--std-dir", str(tmp_path / "std"),
+        "--candidates", str(tmp_path / "c"), "--plans", str(tmp_path / "p"), "--feedback", str(tmp_path / "f.jsonl"),
+        *flags,
+    ]  # fmt: skip
+
+
+def test_std_only_writes_only_the_std(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ZEROPOM_LLM", "mock")
+    calls = spy_on_llm(monkeypatch)
+    assert generator_agent.main(std_run_args(tmp_path, "--std-only")) == 0
+    out = capsys.readouterr().out
+    assert (tmp_path / "std" / "REQ-USERS-04.md").is_file()
+    assert [call["purpose"] for call in calls] == ["std"]  # no plan call
+    assert not (tmp_path / "c").exists()
+    assert not (tmp_path / "f.jsonl").exists()
+    assert "REQ-USERS-04.md" in out and "--from-std" in out
+
+
+def test_from_std_uses_the_edited_std_and_leaves_it_untouched(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZEROPOM_LLM", "mock")
+    assert generator_agent.main(std_run_args(tmp_path, "--std-only")) == 0
+    std_file = tmp_path / "std" / "REQ-USERS-04.md"
+    std_file.write_text(std_file.read_text(encoding="utf-8") + "\nHUMAN EDIT: distinctive line\n", encoding="utf-8")
+    before = hashlib.sha256(std_file.read_bytes()).hexdigest()
+    calls = spy_on_llm(monkeypatch)
+    assert generator_agent.main(std_run_args(tmp_path, "--from-std", "--skip-mutation")) == 0
+    assert [call["purpose"] for call in calls] == ["plan"]  # no std call
+    assert "HUMAN EDIT: distinctive line" in calls[0]["user"]
+    assert hashlib.sha256(std_file.read_bytes()).hexdigest() == before
+    assert list((tmp_path / "c").glob("*.json"))
+
+
+def test_from_std_with_a_missing_std_is_a_clear_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ZEROPOM_LLM", "mock")
+    assert generator_agent.main(std_run_args(tmp_path, "--from-std")) == 1
+    out = capsys.readouterr().out
+    assert "FAILED  REQ-USERS-04" in out and "REQ-USERS-04.md" in out and "--std-only" in out
+    assert not (tmp_path / "c").exists()
+
+
+def test_from_std_with_an_oversize_std_is_a_clear_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ZEROPOM_LLM", "mock")
+    (tmp_path / "std").mkdir()
+    (tmp_path / "std" / "REQ-USERS-04.md").write_text("x" * (generator_agent.MAX_STD_CHARS + 25), encoding="utf-8")
+    assert generator_agent.main(std_run_args(tmp_path, "--from-std")) == 1
+    out = capsys.readouterr().out
+    assert "FAILED  REQ-USERS-04" in out and "Shorten it by 25" in out and "limit is 4000" in out
+
+
+def test_std_only_and_from_std_together_is_an_argparse_error(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        generator_agent.main(std_run_args(tmp_path, "--std-only", "--from-std"))
+    assert exc.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
 
 
 def test_the_cli_prints_a_summary(tmp_path, capsys):

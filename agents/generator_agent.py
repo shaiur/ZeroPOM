@@ -1,6 +1,8 @@
 """Generator agent: PRD -> STD -> JSON plan candidates.
 
     python -m agents.generator_agent --prd prd/zeropom_demo_prd.md [--req REQ-ID ...] [--skip-mutation]
+    python -m agents.generator_agent --prd ... --std-only    # write the STD files and stop, so a human can edit them
+    python -m agents.generator_agent --prd ... --from-std    # plans from the (edited) STD files; they are never overwritten
 
 After a plan is valid and staged, a temporary transpiled copy runs through the mutation check
 (engine/mutation_check.py). A test that fails on the healthy app, or that kills no relevant mutant,
@@ -143,6 +145,20 @@ def generate_std(requirement: dict, *, std_dir=STD_DIR) -> str:
     std_dir = Path(std_dir)
     std_dir.mkdir(parents=True, exist_ok=True)
     (std_dir / f"{req_id}.md").write_text(std_text + "\n", encoding="utf-8", newline="\n")
+    return std_text
+
+
+def read_std(req_id: str, *, std_dir=STD_DIR) -> str:
+    """The existing (possibly human-edited) STD of a requirement; raises ValueError if missing or over the cap."""
+    path = Path(std_dir) / f"{req_id}.md"
+    if not path.is_file():
+        raise ValueError(f"the STD for {req_id} is missing: expected {path}. Run with --std-only first")
+    std_text = path.read_text(encoding="utf-8").strip()
+    if len(std_text) > MAX_STD_CHARS:
+        raise ValueError(
+            f"the STD for {req_id} ({path}) is {len(std_text)} characters; the limit is {MAX_STD_CHARS}. "
+            f"Shorten it by {len(std_text) - MAX_STD_CHARS} characters"
+        )
     return std_text
 
 
@@ -421,9 +437,16 @@ def run(
     feedback_path=FEEDBACK_PATH,
     skill_path=SKILL_PATH,
     skip_mutation: bool = False,
+    std_only: bool = False,
+    from_std: bool = False,
     report=print,
 ) -> dict:
-    """PRD -> STD files + staged candidates for every (or the chosen) requirement; returns the counts."""
+    """PRD -> STD files + staged candidates for every (or the chosen) requirement; returns the counts.
+
+    std_only: write the STD files and stop. from_std: read the existing STD files instead of generating them.
+    """
+    if std_only and from_std:
+        raise ValueError("std_only and from_std cannot be combined")
     requirements = read_prd(prd_path)
     if req_ids:
         known = {r["id"] for r in requirements}
@@ -437,8 +460,14 @@ def run(
         req_id = requirement["id"]
         summary["requirements"] += 1
         try:
-            std_text = generate_std(requirement, std_dir=std_dir)
-            summary["std_written"] += 1
+            if from_std:
+                std_text = read_std(req_id, std_dir=std_dir)
+            else:
+                std_text = generate_std(requirement, std_dir=std_dir)
+                summary["std_written"] += 1
+                if std_only:
+                    report(f"STD written  {Path(std_dir) / (req_id + '.md')}")
+                    continue
             outcome = _generate_plans(
                 req_id, std_text,
                 plans_dir=plans_dir, candidates_dir=candidates_dir, feedback_path=feedback_path, skill_path=skill_path,
@@ -470,6 +499,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--feedback", default=str(FEEDBACK_PATH), help="feedback file (default: %(default)s)")
     parser.add_argument("--skill", default=str(SKILL_PATH), help="the generator skill (default: %(default)s)")
     parser.add_argument("--skip-mutation", action="store_true", help="stage valid plans without the mutation check")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--std-only", action="store_true", help="write the STD files and stop (edit them, then use --from-std)")
+    mode.add_argument("--from-std", action="store_true", help="skip STD generation: make plans from the existing (edited) STD files")
     options = parser.parse_args(argv)
     llm.announce_backend()
 
@@ -479,11 +511,19 @@ def main(argv: list[str] | None = None) -> int:
             std_dir=options.std_dir, plans_dir=options.plans,
             candidates_dir=options.candidates, feedback_path=options.feedback,
             skill_path=options.skill, skip_mutation=options.skip_mutation,
+            std_only=options.std_only, from_std=options.from_std,
         )  # fmt: skip
     except (ValueError, OSError) as exc:
         print(f"ERROR {exc}")
         return 2
     print()
+    if options.std_only:
+        print(f"STD files written:      {summary['std_written']}")
+        if summary["failed"]:
+            print(f"Failed requirements:    {summary['failed']}")
+            return 1
+        print("Edit the STD, then run with --from-std")
+        return 0
     print(f"Requirements processed: {summary['requirements']}")
     print(f"STD files written:      {summary['std_written']}")
     print(f"Candidates staged:      {summary['staged']}")

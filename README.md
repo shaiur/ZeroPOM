@@ -56,6 +56,22 @@ Page Object Model (POM) נבנה כדי לעזור לבני אדם לתחזק ק
 
 מחוץ לזרימה הישירה, **לולאת הלמידה:** רשומות ה-feedback נאספות, `agents/reflection_agent.py` מציע גרסה חדשה של ה-skill, אדם מאשר diff, ו-`agents/metrics.py` מודד את השיפור.
 
+**זרימה בשלושה שלבים (סקירה אנושית של ה-STD לפני התוכניות):**
+
+1. `--std-only`: ה-LLM כותב את ה-STD ועוצר.
+2. עורכים ידנית את `std/REQ-*.md` (עד 4,000 תווים).
+3. `--from-std`: התוכניות נוצרות מה-STD שנערך, והקובץ שלכם לא נדרס.
+
+</div>
+
+```
+python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <scratch>\std --std-only
+# עריכת <scratch>\std\REQ-USERS-04.md
+python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <scratch>\std --candidates <scratch>\candidates --plans <scratch>\plans --feedback <scratch>\feedback.jsonl --from-std
+```
+
+<div dir="rtl">
+
 ## 5. מבנה הפרויקט
 
 </div>
@@ -405,6 +421,8 @@ Mutant **נהרג** כשהטסט נכשל מולו, ו**שורד** כשהטסט 
 | `python -m engine.transpiler --check` | בודק שכל התוכניות ב-`plans/` תקינות, מתורגמות ועוברות את ה-guard, בלי לכתוב כלום. מסתיים בשורה `All plans valid: 17 plan(s)` | אחרי עריכת תוכנית ידנית, ובכל CI |
 | `python -m engine.transpiler` | בונה מחדש את `.zeropom_cache/` (בלי להריץ טסטים) | כדי לראות את הקוד שנוצר מבלי להריץ pytest |
 | `python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --candidates <dir>\candidates --plans <dir>\plans --feedback <dir>\feedback.jsonl` | PRD ← STD ← תוכניות מועמדות, עם mutation check. הדגלים `--std-dir`, `--candidates`, `--plans`, `--feedback` מפנים לתיקיות scratch כדי לא לגעת בתיקיות האמיתיות. `--skip-mutation` מדלג על ה-mutation check | יצירת תוכניות חדשות לדרישה. **במצב mock תמיד עם תיקיות scratch** |
+| `python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --std-only` | כותב רק את קובצי ה-STD (`<std-dir>\REQ-*.md`) ועוצר: בלי plans, מועמדים, mutation check או feedback. מדפיס רמז לשלב הבא | כשרוצים לסקור ולערוך את ה-STD לפני יצירת התוכניות. **לא ניתן לשלב עם `--from-std`** |
+| `python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --candidates <dir>\candidates --plans <dir>\plans --feedback <dir>\feedback.jsonl --from-std` | מדלג על יצירת ה-STD וקורא את הקובץ הקיים (אחרי עריכה אנושית), ומייצר ממנו תוכניות בזרימה הרגילה. קובץ חסר, או קובץ מעל 4,000 תווים, נכשלים עם הודעה ברורה. הקובץ לא נדרס לעולם | אחרי `--std-only` ועריכת ה-STD |
 | `python -m agents.review_gate` | סקירה אינטראקטיבית של המועמדים: `[a]pprove / [e]dit / [r]eject / [s]kip / [q]uit` | אחרי שה-generator הכין מועמדים |
 | `python -m agents.review_gate --decisions demo\review_decisions_v1.json` | מיישם קובץ החלטות (רשימת `{test_id, decision, category, note}`) בלי לשאול | דמואים ובדיקות. **לא אינטראקטיבי** |
 | `python -m agents.reflection_agent --reject` | מציג את ה-diff בין ה-skill הנוכחי להצעה, ולא כותב כלום. `--approve` מיישם, וללא דגל נשאל `y/n`. תמיד כותב את `catalog_gaps.md` ל-`--reports` | כשיש מספיק feedback ורוצים לראות מה ה-skill הבא יכול להיות |
