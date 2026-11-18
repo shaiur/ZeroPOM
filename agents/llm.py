@@ -69,8 +69,11 @@ def backend_line() -> str:
 
 
 def announce_backend() -> None:
-    """Print backend_line() to stderr; every agent CLI calls this first, so a run never hides which LLM it uses."""
-    print(backend_line(), file=sys.stderr)
+    """Print backend_line() to stdout; every agent CLI calls this first, so a run never hides which LLM it uses.
+
+    Stdout, not stderr: PowerShell 5.1 shows a native command's stderr in red as a NativeCommandError.
+    """
+    print(backend_line())
 
 
 def complete(system: str, user: str, *, purpose: str, key: str) -> str:

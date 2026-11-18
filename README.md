@@ -102,7 +102,8 @@ ZeroPOM/
 │   ├── run_healing_demo.py
 │   ├── review_decisions_v1.json, review_decisions_v2.json
 │   ├── round2/
-│   └── healing_run/
+│   ├── healing_run/
+│   └── _runs/                 [default demo output, git-ignored]
 ├── tests_core/                test_*.py
 ├── reports/                   catalog_gaps.md, healing_demo.md, metrics.md, mutation_report.md
 ├── docs/                      architecture_he.png, architecture_en.png
@@ -376,7 +377,7 @@ Mutant **נהרג** כשהטסט נכשל מולו, ו**שורד** כשהטסט 
 
 ## 8. הפקודות
 
-כל הפקודות מתחילות ב-`python -m`, כשה-venv מופעל. בכל הפקודות של הסוכנים מוגדר `ZEROPOM_LLM=mock` (ב-`.env` זו ברירת המחדל). כל סוכן מדפיס בהתחלה את שורת ה-backend, ל-stderr.
+כל הפקודות מתחילות ב-`python -m`, כשה-venv מופעל. בכל הפקודות של הסוכנים מוגדר `ZEROPOM_LLM=mock` (ב-`.env` זו ברירת המחדל). כל סוכן מדפיס בהתחלה את שורת ה-backend, ל-stdout.
 
 | פקודה | מה היא עושה | מתי להשתמש |
 |---|---|---|
@@ -389,13 +390,13 @@ Mutant **נהרג** כשהטסט נכשל מולו, ו**שורד** כשהטסט 
 | `python -m agents.metrics` | מחשב מדדי למידה לכל גרסת skill וכותב ל-`reports/metrics.md` (`--out` לשינוי היעד) | אחרי סבב review |
 | `python -m engine.mutation_check --only delete_user_from_table --report <path>` | mutation check לטסטים שנבחרו (בלי `--only`: לכולם), ודוח Markdown ב-`--report`. ברירת מחדל: `reports/mutation_report.md` | לבדוק עוצמה של טסטים קיימים |
 | `python -m agents.healing_agent --only <test_id> --plans <dir> --feedback <file> --reports <dir>` | מריץ טסטים, מזהה כשלים, מציע ומאמת patch, ושואל `y/n`. `--approve` או `--reject` מדלגים על השאלה | כשטסט נכשל אחרי שינוי באפליקציה |
-| `python -m demo.run_round2` | דמו מתוסרט של סבב למידה שני: reflection, יצירה, review ומדדים (כ-34 שניות) | להציג את הלולאה. מעדכן קבצים ב-`demo/round2/` וב-`reports/` |
-| `python -m demo.run_healing_demo` | דמו מתוסרט של 3 תרחישי ריפוי (כ-4 דקות) | להציג את הריפוי המבוקר. מעדכן את `demo/healing_run/` |
+| `python -m demo.run_round2` | דמו מתוסרט של סבב למידה שני: reflection, יצירה, review ומדדים (כ-34 שניות) | להציג את הלולאה. כותב ל-`demo/_runs/round2/` (מחוץ ל-git). `--update-committed` מרענן את `demo/round2/` ו-`reports/metrics.md` |
+| `python -m demo.run_healing_demo` | דמו מתוסרט של 3 תרחישי ריפוי (כ-4 דקות) | להציג את הריפוי המבוקר. כותב ל-`demo/_runs/healing/` (מחוץ ל-git). `--update-committed` מרענן את `demo/healing_run/` ואת `reports/healing_demo.md` |
 
 הערות:
 
 - כל פקודה בטבלה הורצה בפועל ב-2026-11-17 וגם נבדק ה-`--help` שלה. הנתיבים **האינטראקטיביים** (השאלות `[a]pprove/...` ו-`y/n` בלי `--decisions`, `--approve` או `--reject`) נבדקים ב-unit tests עם קלט מדומה; לא הרצתי אותם ידנית בטרמינל.
-- הדמואים מכריחים `mock` בעצמם, גם אם `.env` אומר אחרת, ומתחילים מעותק נקי של הפלט שלהם. הם **כותבים מחדש קבצים שמנוהלים ב-git**: ההבדל היחיד שנראה אחרי הרצה הוא חותמות זמן ב-`feedback.jsonl` של התיקייה שלהם. `git checkout -- demo` מבטל אותו.
+- הדמואים מכריחים `mock` בעצמם, גם אם `.env` אומר אחרת, ומתחילים מעותק נקי של הפלט שלהם. כברירת מחדל הם כותבים רק ל-`demo/_runs/<דמו>/` (מתעלמים ממנו ב-git) ומדפיסים איפה הפלט והדוח, כך ש-`git status` נשאר נקי. `--update-committed` מרענן במכוון את העותקים שב-git (`demo/round2/`, `demo/healing_run/`, `reports/metrics.md`, `reports/healing_demo.md`). בהרצה חוזרת של ה-generator ב-mock על תיקיות שכבר מכילות את אותו מזהה תוכנית תתקבל הודעה עם הפתרון: להריץ לתיקיות זמניות עם `--plans <tmp> --candidates <tmp>`.
 - דגלי הסביבה של הדמו: `ZEROPOM_UI_CHANGE` (שינוי UI מכוון, למשל `search_label_renamed`) ו-`ZEROPOM_MUTANT` (באג מכוון, למשל `delete_user_noop`) מופעלים לפני `python -m pytest` או `agents.healing_agent`, למשל:
 
 </div>
@@ -490,8 +491,7 @@ python -m demo.run_round2
 
 <div dir="rtl">
 
-פתחו אחר כך את [`reports/catalog_gaps.md`](reports/catalog_gaps.md) ואת [`reports/metrics.md`](reports/metrics.md). `git diff` מחזיר קוד יציאה 1 כשיש הבדלים, וזה תקין.
-אחרי הדמו: `git checkout -- demo`.
+פתחו אחר כך את `demo\_runs\round2\reports\catalog_gaps.md` ואת `demo\_runs\round2\reports\metrics.md` (הדמו מדפיס את הנתיבים). הם מחוץ ל-git, ולכן `git status` נשאר נקי. העותקים שב-git: [`reports/catalog_gaps.md`](reports/catalog_gaps.md) ו-[`reports/metrics.md`](reports/metrics.md), ומתרעננים עם `python -m demo.run_round2 --update-committed`. `git diff` מחזיר קוד יציאה 1 כשיש הבדלים, וזה תקין.
 
 **7. דמו הריפוי** (3 תרחישים, כ-4 דקות):
 
@@ -503,7 +503,7 @@ python -m demo.run_healing_demo
 
 <div dir="rtl">
 
-פתחו את [`reports/healing_demo.md`](reports/healing_demo.md). שלושת התרחישים: (1) שינוי UI לגיטימי (תווית השדה השתנתה): 3 patches אושרו והריצה חוזרת ירוקה; (2) באג בפרודקט: 2 דוחות באג, והתוכניות לא השתנו (אותו hash); (3) patch "ערמומי" שהופך `present: false` ל-`true`: נחסם על ידי מדיניות ה-patch לפני שנשאל אדם. אחרי הדמו: `git checkout -- demo`.
+פתחו את `demo\_runs\healing\healing_demo.md` (הדמו מדפיס את הנתיב; העותק שב-git הוא [`reports/healing_demo.md`](reports/healing_demo.md), ומתרענן עם `--update-committed`). שלושת התרחישים: (1) שינוי UI לגיטימי (תווית השדה השתנתה): 3 patches אושרו והריצה חוזרת ירוקה; (2) באג בפרודקט: 2 דוחות באג, והתוכניות לא השתנו (אותו hash); (3) patch "ערמומי" שהופך `present: false` ל-`true`: נחסם על ידי מדיניות ה-patch לפני שנשאל אדם. `git status` נשאר נקי אחרי הדמו.
 
 ## 10. מצב AI אמיתי (OpenRouter)
 
@@ -541,7 +541,7 @@ python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-0
 
 כשסיימתם, חזרה ל-`mock`: סגירת הטרמינל, או `Remove-Item Env:ZEROPOM_LLM`.
 
-**שורת ה-backend.** כל סוכן מדפיס אותה ל-stderr בהתחלה, ולכן אי אפשר שהרצה תסתיר באיזה LLM היא משתמשת:
+**שורת ה-backend.** כל סוכן מדפיס אותה ל-stdout בהתחלה, ולכן אי אפשר שהרצה תסתיר באיזה LLM היא משתמשת:
 
 </div>
 
@@ -599,7 +599,7 @@ LLM backend: openrouter (model anthropic/claude-sonnet-5.5)
 | `ModuleNotFoundError: No module named 'allure'` (או `pydantic`, `fastapi`) | ה-venv לא מופעל בטרמינל הזה: `.\.venv\Scripts\Activate.ps1`, ואז `pip install -r requirements.txt` |
 | סוכן פונה לפתע ל-OpenRouter | בדקו את שורת ה-backend בראש הפלט (`LLM backend: ...`) ואת `ZEROPOM_LLM` ב-`.env` (צריך להיות `mock`). משתנה סביבה בטרמינל גובר על `.env`: `Remove-Item Env:ZEROPOM_LLM` |
 | הרצה מלאה איטית (כ-3 דקות) | `python -m pytest -m "not slow"` (כ-51 שניות). הטסטים ה-`slow` מפעילים הרבה תהליכי דפדפן |
-| ה-generator ב-mock מתנגש בהרצה שנייה (`FAILED REQ-...: mock LLM has no canned answer ...`) | ה-id של התוכנית כבר קיים ב-`--plans` או ב-`--candidates`, וה-mock לא מכיל תשובת retry לכך. הריצו עם תיקיות scratch חדשות (`--std-dir`, `--candidates`, `--plans`, `--feedback`) |
+| ה-generator ב-mock מתנגש בהרצה שנייה (`FAILED REQ-...: plan id ... already exists in ...`) | ה-id של התוכנית כבר קיים ב-`--plans` או ב-`--candidates`, וה-mock לא מכיל תשובת retry לכך. הריצו עם תיקיות scratch חדשות (`--std-dir`, `--candidates`, `--plans`, `--feedback`) |
 | `playwright install` לא הורד, או דפדפן חסר | `python -m playwright install chromium` |
 | תוכנית פגומה: `no test is run until they are fixed` | ה-hook של pytest מדפיס את שם הקובץ והשורות הבעייתיות. תקנו את ה-JSON, ובדקו עם `python -m engine.transpiler --check` |
 

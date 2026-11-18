@@ -1128,27 +1128,27 @@ def cli_runs(tmp_path: Path, monkeypatch) -> dict:
     skill.write_text("skill_version: 7\n", encoding="utf-8")
     from demo import run_round2
 
-    monkeypatch.setattr(run_round2, "prepare", lambda: {})  # the real round would rebuild demo/round2/
-    monkeypatch.setattr(run_round2, "run_round", lambda paths: 0)
+    monkeypatch.setattr(run_round2, "prepare", lambda *args: {})  # the real round would rebuild its run folder
+    monkeypatch.setattr(run_round2, "run_round", lambda *args: 0)
     from demo import run_healing_demo
 
-    monkeypatch.setattr(run_healing_demo, "prepare", lambda: {})  # the real demo would rebuild demo/healing_run/
-    monkeypatch.setattr(run_healing_demo, "run_demo", lambda paths: 0)
+    monkeypatch.setattr(run_healing_demo, "prepare", lambda *args: {})  # the real demo would rebuild its run folder
+    monkeypatch.setattr(run_healing_demo, "run_demo", lambda *args: 0)
     return {
         "generator": lambda: generator_agent.main(["--prd", str(PRD_PATH), "--req", "REQ-NOPE-99"]),  # unknown id: stops early
         "review gate": lambda: review_gate.main(["--decisions", str(nothing), "--candidates", str(tmp_path / "c"),
                                                  "--feedback", str(tmp_path / "f.jsonl"), "--skill", str(skill)]),  # fmt: skip
         "reflection": lambda: reflection_agent.main(["--reject", "--feedback", str(tmp_path / "f.jsonl"), "--skill", str(skill),
                                                      "--reports", str(tmp_path / "reports")]),  # fmt: skip
-        "round 2": run_round2.main,
-        "healing demo": run_healing_demo.main,
+        "round 2": lambda: run_round2.main([]),
+        "healing demo": lambda: run_healing_demo.main([]),
         "healing": lambda: healing_agent.main(["--only", "no_such_test", "--feedback", str(tmp_path / "f.jsonl")]),  # unknown id: stops early
     }
 
 
 @pytest.mark.parametrize("cli", ["generator", "review gate", "reflection", "round 2", "healing", "healing demo"])
 @pytest.mark.parametrize("backend", ["mock", "openrouter"])
-def test_every_agent_cli_prints_the_backend_line_to_stderr_first(cli, backend, tmp_path, monkeypatch, capsys):
+def test_every_agent_cli_prints_the_backend_line_to_stdout_first(cli, backend, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ZEROPOM_LLM", backend)
     monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
     monkeypatch.setenv("ZEROPOM_LLM_MODEL", "vendor/model-x")
@@ -1158,5 +1158,98 @@ def test_every_agent_cli_prints_the_backend_line_to_stderr_first(cli, backend, t
     cli_runs(tmp_path, monkeypatch)[cli]()
 
     captured = capsys.readouterr()
-    assert captured.err.splitlines()[0] == expected
+    assert captured.out.splitlines()[0] == expected
+    assert "LLM backend" not in captured.err  # stderr shows red in PowerShell 5.1
     assert FAKE_KEY not in captured.out + captured.err
+
+
+# --- polish: mock re-run message, clean demo runs ---------------------------------
+
+
+def test_a_taken_id_with_no_canned_retry_in_mock_mode_says_how_to_re_run(tmp_path, monkeypatch):
+    dirs = work_dirs(tmp_path)
+    (dirs["plans_dir"] / "taken_id.json").write_text(json.dumps(good_plan("taken_id")), encoding="utf-8")
+    use_mock_answers(monkeypatch, tmp_path, **{"REQ-X-01": [good_plan("taken_id")]})  # no ...#retry1 file
+    monkeypatch.setenv("ZEROPOM_LLM", "mock")
+
+    with pytest.raises(ValueError) as caught:
+        generator_agent.generate_plans("REQ-X-01", "## TC-REQ-X-01-01: t", **dirs)
+
+    message = str(caught.value)
+    assert "plan id `taken_id` already exists in" in message and str(dirs["plans_dir"]) in message
+    assert "--plans <tmp> --candidates <tmp>" in message
+    assert "no canned answer" not in message
+
+
+def test_a_missing_canned_retry_for_another_reason_keeps_the_plain_error(tmp_path, monkeypatch):
+    dirs = work_dirs(tmp_path)
+    use_mock_answers(monkeypatch, tmp_path, **{"REQ-X-01": [good_plan("p", "REQ-OTHER-09")]})  # invalid, but id is free
+    monkeypatch.setenv("ZEROPOM_LLM", "mock")
+    with pytest.raises(FileNotFoundError, match="no canned answer"):
+        generator_agent.generate_plans("REQ-X-01", "std", **dirs)
+
+
+def test_the_cli_reports_a_mock_re_run_collision_as_a_failed_requirement(tmp_path, monkeypatch, capsys):
+    dirs = work_dirs(tmp_path)
+    (dirs["plans_dir"] / "taken_id.json").write_text(json.dumps(good_plan("taken_id")), encoding="utf-8")
+    use_mock_answers(monkeypatch, tmp_path, **{"REQ-X-01": [good_plan("taken_id")]})
+    monkeypatch.setenv("ZEROPOM_LLM", "mock")
+    monkeypatch.setattr(generator_agent, "generate_std", lambda requirement, std_dir: "## TC-REQ-X-01-01: t")
+    monkeypatch.setattr(generator_agent, "read_prd", lambda path: [{"id": "REQ-X-01", "text": "t"}])
+
+    summary = generator_agent.run("prd.md", plans_dir=dirs["plans_dir"], candidates_dir=dirs["candidates_dir"],
+                                  feedback_path=dirs["feedback_path"], skill_path=dirs["skill_path"], std_dir=tmp_path / "std")  # fmt: skip
+
+    assert summary["failed"] == 1
+    assert "plan id `taken_id` already exists" in capsys.readouterr().out
+
+
+def test_the_demos_write_to_a_git_ignored_run_folder_unless_told_to_update_the_committed_copies(monkeypatch):
+    import subprocess
+
+    from demo import run_healing_demo, run_round2
+
+    seen = []
+    monkeypatch.setattr(run_round2, "prepare", lambda folder: seen.append(("round2", folder)) or {})
+    monkeypatch.setattr(run_round2, "run_round", lambda paths, update: seen.append(("round2 update", update)) or 0)
+    monkeypatch.setattr(run_healing_demo, "prepare", lambda folder: seen.append(("healing", folder)) or {})
+    monkeypatch.setattr(run_healing_demo, "run_demo", lambda paths, report: seen.append(("healing report", report)) or 0)
+
+    run_round2.main([])
+    run_healing_demo.main([])
+    assert seen == [
+        ("round2", run_round2.SCRATCH_ROUND), ("round2 update", False),
+        ("healing", run_healing_demo.SCRATCH_RUN), ("healing report", run_healing_demo.SCRATCH_RUN / "healing_demo.md"),
+    ]  # fmt: skip
+    for folder in (run_round2.SCRATCH_ROUND, run_healing_demo.SCRATCH_RUN):
+        ignored = subprocess.run(["git", "check-ignore", "-q", str(folder / "x.txt")], cwd=PROJECT)
+        assert ignored.returncode == 0, f"{folder} must be git-ignored"
+
+    seen.clear()
+    run_round2.main(["--update-committed"])
+    run_healing_demo.main(["--update-committed"])
+    assert seen == [
+        ("round2", run_round2.COMMITTED_ROUND), ("round2 update", True),
+        ("healing", run_healing_demo.COMMITTED_RUN), ("healing report", run_healing_demo.COMMITTED_REPORT),
+    ]  # fmt: skip
+
+
+def git_status() -> str:
+    import subprocess
+
+    return subprocess.run(["git", "status", "--porcelain"], cwd=PROJECT, capture_output=True, text=True, check=True).stdout
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("module", ["demo.run_round2", "demo.run_healing_demo"])
+def test_a_default_demo_run_leaves_git_status_unchanged(module):
+    """The real demo, run for real (mock LLM): no tracked file may change."""
+    import subprocess
+    import sys
+
+    before = git_status()
+    result = subprocess.run([sys.executable, "-m", module], cwd=PROJECT, capture_output=True, text=True,
+                            env={**__import__("os").environ, "ZEROPOM_LLM": "mock"})  # fmt: skip
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    assert "Outputs: demo/_runs/" in result.stdout
+    assert git_status() == before

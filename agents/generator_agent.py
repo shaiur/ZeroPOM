@@ -232,6 +232,18 @@ def _safe_key_part(plan) -> str:
     return re.sub(r"[^a-z0-9_]", "_", str(test_id).lower())[:60] or "plan"
 
 
+def _raise_if_mock_rerun(plan, taken_ids, plans_dir, candidates_dir) -> None:
+    """In mock mode, a plan id that already exists has no canned retry: say how to re-run instead of "no canned answer"."""
+    test_id = plan.get("test_id") if isinstance(plan, dict) else None
+    if not isinstance(test_id, str) or test_id not in taken_ids or (llm.setting("ZEROPOM_LLM") or "mock") != "mock":
+        return
+    folder = plans_dir if (Path(plans_dir) / f"{test_id}.json").is_file() else candidates_dir
+    raise ValueError(
+        f"plan id `{test_id}` already exists in `{folder}`. In mock mode there is no canned retry for it, so re-run "
+        "into scratch folders: --plans <tmp> --candidates <tmp> --std-dir <tmp> --feedback <tmp>/feedback.jsonl"
+    )
+
+
 def _settle_plan(
     plan, requirement_id, system, taken_ids, retries_used: list[int], version_tag: str = "", attempt_errors: list | None = None
 ):
@@ -313,7 +325,11 @@ def _generate_plans(
     for first_attempt in plans:
         taken = existing_test_ids(plans_dir, candidates_dir)  # includes plans staged a moment ago
         attempt_errors: list[list[str]] = []
-        plan, errors = _settle_plan(first_attempt, requirement_id, system, taken, retries_used, version_tag, attempt_errors)
+        try:
+            plan, errors = _settle_plan(first_attempt, requirement_id, system, taken, retries_used, version_tag, attempt_errors)
+        except FileNotFoundError:
+            _raise_if_mock_rerun(first_attempt, taken, plans_dir, candidates_dir)
+            raise
         if errors:
             shown = plan if len(_compact(plan)) <= MAX_PLAN_CHARS else {"truncated_json": _compact(plan)[:MAX_PLAN_CHARS]}
             test_id = plan.get("test_id") if isinstance(plan, dict) else None

@@ -18,3 +18,6 @@ candidates/
 
 # Healing agent scratch folders (removed after each run)
 .healing_*/
+
+# Demo scratch runs (python -m demo.run_round2 / demo.run_healing_demo write here by default)
+demo/_runs/
