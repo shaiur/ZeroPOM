@@ -1,0 +1,62 @@
+{
+  "test_id": "search_case_insensitive_live_update",
+  "requirement_id": "REQ-USERS-04",
+  "title": "Search ignores case and updates while typing",
+  "test_case_id": "TC-REQ-USERS-04-03",
+  "start": "logged_in",
+  "steps": [
+    {
+      "step_id": "s1",
+      "action": "ui.smart_fill",
+      "args": {
+        "label": "Filter users",
+        "value": "a"
+      }
+    },
+    {
+      "step_id": "s2",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Alice Cohen"
+      }
+    },
+    {
+      "step_id": "s3",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Dana Mizrahi"
+      }
+    },
+    {
+      "step_id": "s4",
+      "action": "ui.smart_fill",
+      "args": {
+        "label": "Filter users",
+        "value": "ALICE"
+      }
+    },
+    {
+      "step_id": "s5",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Alice Cohen"
+      }
+    },
+    {
+      "step_id": "s6",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Bob Levi",
+        "present": false
+      }
+    },
+    {
+      "step_id": "s7",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Dana Mizrahi",
+        "present": false
+      }
+    }
+  ]
+}

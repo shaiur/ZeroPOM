@@ -1,0 +1,40 @@
+{
+  "test_id": "search_email_part_bob_shows_only_bob_row",
+  "requirement_id": "REQ-USERS-04",
+  "title": "Search by part of an email address shows only the matching user",
+  "test_case_id": "TC-REQ-USERS-04-02",
+  "start": "logged_in",
+  "steps": [
+    {
+      "step_id": "s1",
+      "action": "ui.smart_fill",
+      "args": {
+        "label": "Filter users",
+        "value": "bob@"
+      }
+    },
+    {
+      "step_id": "s2",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Bob Levi"
+      }
+    },
+    {
+      "step_id": "s3",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Alice Cohen",
+        "present": false
+      }
+    },
+    {
+      "step_id": "s4",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Dana Mizrahi",
+        "present": false
+      }
+    }
+  ]
+}

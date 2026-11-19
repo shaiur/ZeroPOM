@@ -1,4 +1,4 @@
-skill_version: 2
+skill_version: 3
 
 # Skill: write ZeroPOM test plans
 
@@ -15,10 +15,15 @@ A plan is data: an ordered list of catalog actions. A deterministic transpiler t
 4. Use `"start": "anonymous"` when the test begins at the login form or the cookie notice.
    Otherwise use `"start": "logged_in"` (the user is already signed in, cookies accepted).
 5. Every test case ends with assertions (`ui.expect_*` or `check.*`) that would fail if the feature broke.
-   A message (toast, alert) never proves an effect on its own:
-   - after a delete, assert the row is gone (`ui.expect_table_row` with `"present": false`)
-     and that another row is still shown, not just the toast;
-   - after adding or creating, assert the visible result (badge, table row) or the stored data (`api.get_*`).
+   Ask yourself: "If the feature did nothing, would this test still pass?" If yes, add a step that fails in that case.
+   - A message (toast, alert) never proves an effect on its own.
+   - After a delete, assert the row is gone (`ui.expect_table_row` with `"present": false`)
+     and that another row is still shown, not just the toast.
+   - After adding or creating, assert the visible result (badge, table row) or the stored data (`api.get_*`).
+   - Search and filter: showing rows is not proof, because an ignored filter shows every row too.
+     First narrow with a term that excludes something and assert that row is absent (`"present": false`),
+     and that a matching row is present. Only then change or clear the term and assert the rows that come back.
+     A term that matches every row (e.g. "@") must come after such a narrowing step, never alone.
 6. Expected values come only from the STD. Never compute, add up or guess a total or any other
    derived number: use a number only when the STD states it literally. When it does not,
    prefer asserting counts and badges (e.g. "Cart (2)") or the listed items.
@@ -76,12 +81,13 @@ A plan is data: an ordered list of catalog actions. A deterministic transpiler t
   {"step_id": "s3", "action": "ui.expect_url", "args": {"url_part": "#settings"}}]}
 ```
 
-### Example 5: a deletion is proven by the missing row, not only by the message
+### Example 5: a filter is proven by a row that disappears, then comes back
 ```json
-{"test_id": "delete_removes_row", "requirement_id": "REQ-DEMO-05",
- "title": "A deleted user disappears from the table", "start": "logged_in", "steps": [
-  {"step_id": "s1", "action": "ui.click_in_table_row", "args": {"row_text": "Bob Levi", "button_text": "Delete"}},
-  {"step_id": "s2", "action": "ui.expect_toast", "args": {"text": "User deleted"}},
+{"test_id": "search_cleared_restores_rows", "requirement_id": "REQ-DEMO-05",
+ "title": "Clearing the search shows all users again", "start": "logged_in", "steps": [
+  {"step_id": "s1", "action": "ui.smart_fill", "args": {"label": "Search users", "value": "Alice"}},
+  {"step_id": "s2", "action": "ui.expect_table_row", "args": {"row_text": "Alice Cohen"}},
   {"step_id": "s3", "action": "ui.expect_table_row", "args": {"row_text": "Bob Levi", "present": false}},
-  {"step_id": "s4", "action": "ui.expect_table_row", "args": {"row_text": "Alice Cohen"}}]}
+  {"step_id": "s4", "action": "ui.smart_fill", "args": {"label": "Search users", "value": ""}},
+  {"step_id": "s5", "action": "ui.expect_table_row", "args": {"row_text": "Bob Levi"}}]}
 ```

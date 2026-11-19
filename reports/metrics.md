@@ -1,8 +1,6 @@
 # Learning metrics
 
-> Round 2 uses scripted mock answers. It demonstrates the mechanism, not real learning. Real improvement requires real-LLM mode.
-
-Source: `demo/round2/feedback/feedback.jsonl` (one row per skill version, last 5 versions).
+Source: `feedback/feedback.jsonl` (one row per skill version, last 5 versions).
 
 - *Reviewed*: candidates a human decided (approved, edited or rejected).
 - *First-pass approval*: approved without edits / human decisions.
@@ -12,4 +10,4 @@ Source: `demo/round2/feedback/feedback.jsonl` (one row per skill version, last 5
 | Skill | Reviewed | First-pass approval | Avg edited steps | Rejections | Auto-rejections | Avg kill rate |
 |---|---|---|---|---|---|---|
 | v1 | 12 | 83% | 2.0 | wrong_data 1 | invalid_plan 1 | - |
-| v2 | 3 | 67% | 2.0 | - | - | 67% (n=3) |
+| v2 | 5 | 80% | - | other 1 | empty_test 1 | 83% (n=6) |

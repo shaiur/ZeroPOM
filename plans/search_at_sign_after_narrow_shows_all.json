@@ -1,0 +1,69 @@
+{
+  "test_id": "search_at_sign_after_narrow_shows_all",
+  "requirement_id": "REQ-USERS-04",
+  "title": "Searching \"@\" after a narrow search shows all users again",
+  "test_case_id": "TC-REQ-USERS-04-05",
+  "start": "logged_in",
+  "steps": [
+    {
+      "step_id": "s1",
+      "action": "ui.smart_fill",
+      "args": {
+        "label": "Filter users",
+        "value": "Alice"
+      }
+    },
+    {
+      "step_id": "s2",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Alice Cohen"
+      }
+    },
+    {
+      "step_id": "s3",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Bob Levi",
+        "present": false
+      }
+    },
+    {
+      "step_id": "s4",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Dana Mizrahi",
+        "present": false
+      }
+    },
+    {
+      "step_id": "s5",
+      "action": "ui.smart_fill",
+      "args": {
+        "label": "Filter users",
+        "value": "@"
+      }
+    },
+    {
+      "step_id": "s6",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Alice Cohen"
+      }
+    },
+    {
+      "step_id": "s7",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Bob Levi"
+      }
+    },
+    {
+      "step_id": "s8",
+      "action": "ui.expect_table_row",
+      "args": {
+        "row_text": "Dana Mizrahi"
+      }
+    }
+  ]
+}
