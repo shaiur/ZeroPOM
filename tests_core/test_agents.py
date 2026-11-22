@@ -934,6 +934,20 @@ def staged_by_hand(tmp_path: Path, *, test_case_id, verdict=None) -> Path:
     return candidate
 
 
+def test_preview_shows_only_the_plans_own_std_case(tmp_path):
+    candidate = staged_by_hand(tmp_path, test_case_id="TC-REQ-AUTH-02-02")
+    text = review_gate.preview(candidate, std_dir=tmp_path / "std")
+    assert "TC-REQ-AUTH-02-02: An unknown user is rejected" in text and "Type an unknown user." in text
+    assert "TC-REQ-AUTH-02-01" not in text and "Type a wrong password." not in text
+
+
+def test_preview_falls_back_to_the_whole_std_without_a_usable_test_case_id(tmp_path):
+    for test_case_id in (None, "TC-REQ-AUTH-02-09"):  # no id / an id the STD does not have
+        candidate = staged_by_hand(tmp_path, test_case_id=test_case_id)
+        text = review_gate.preview(candidate, std_dir=tmp_path / "std")
+        assert "TC-REQ-AUTH-02-01: A wrong password" in text and "TC-REQ-AUTH-02-02: An unknown user" in text
+
+
 def test_preview_warns_when_no_known_mutant_is_killed_and_not_otherwise(tmp_path):
     warning = "WARNING: this test kills none of the known mutants for REQ-AUTH-02. Approve only if it guards a different risk; say which in the note."
     candidate = staged_by_hand(tmp_path, test_case_id=None, verdict="no_known_mutant_killed")

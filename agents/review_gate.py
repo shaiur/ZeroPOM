@@ -183,6 +183,18 @@ def load_plan_file(path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def std_case(std_text: str, test_case_id) -> str:
+    """The "## TC-..." section of an STD that belongs to test_case_id; the whole STD if there is none to find."""
+    if not test_case_id:
+        return std_text
+    sections = re.split(r"(?m)^(?=## )", std_text)
+    for section in sections:
+        header = section.splitlines()[0] if section.strip() else ""
+        if re.match(rf"##\s+{re.escape(str(test_case_id))}(?![\w-])", header):
+            return section.strip()
+    return std_text
+
+
 def no_mutant_killed_warning(mutation: dict | None, req_id: str) -> str:
     """The prominent preview warning for a test that kills none of the known mutants ("" for any other result)."""
     if not mutation or mutation.get("verdict") != "no_known_mutant_killed":
@@ -204,6 +216,7 @@ def preview(candidate, *, std_dir=STD_DIR) -> str:
     req_id = plan.get("requirement_id", "?")
     std_path = Path(std_dir) / f"{req_id}.md"
     std_text = std_path.read_text(encoding="utf-8").strip() if std_path.is_file() else f"(no STD file at {std_path.as_posix()})"
+    std_text = std_case(std_text, plan.get("test_case_id"))
     errors = plan_errors(plan)
     code = "\n".join(f"INVALID: {line}" for line in errors) if errors else transpile(plan).rstrip()
     mutation = load_mutation(candidate)
