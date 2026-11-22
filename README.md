@@ -138,7 +138,7 @@ ZeroPOM/
 | פריט | תפקיד |
 |---|---|
 | `conftest.py` | ה-fixtures היחידים של הפרויקט (שרת, דפדפן, מצב אפליקציה, `api`), בניית ה-cache בתחילת סשן, ולכידת כשלים |
-| `pytest.ini` | markers (`slow`, `generated`, ...), ו-`addopts`: Chromium, צילומי מסך וטרייסים בכשל, Allure |
+| `pytest.ini` | markers (`slow`, `generated`, ...), ו-`addopts`: Chromium, צילומי מסך וטרייסים בכשל, Allure, ו-`--basetemp=.pytest_tmp` (תיקיית temp בתוך הפרויקט) |
 | `prd/` | מסמך הדרישות של חנות הדמו (9 דרישות) |
 | `std/` | מסמכי הבדיקות (STD) שה-generator כתב, קובץ לכל דרישה |
 | `plans/` | **מקור האמת:** 17 תוכניות JSON מאושרות |
@@ -165,7 +165,7 @@ ZeroPOM/
 | `.zeropom_cache/` | **נוצר:** הטסטים שנבנו מ-`plans/`, נבנה מחדש בכל סשן |
 | `candidates/` | **נוצר:** תוכניות שממתינות לאישור, ו-`rejected/` |
 | `allure-results/`, `test-results/` | **נוצר:** פלט Allure, וצילומי מסך וטרייסים של טסטים שנכשלו (`test-results/` מופיע אחרי הרצה כזו) |
-| `.mutation_*/`, `.healing_*/` | **נוצר:** תיקיות scratch זמניות, נמחקות בסוף כל הרצה |
+| `.mutation_*/`, `.healing_*/`, `.pytest_tmp/` | **נוצר:** תיקיות scratch זמניות. הראשונות נמחקות בסוף כל הרצה; `.pytest_tmp/` היא ה-basetemp של pytest (ב-`.gitignore`) |
 
 ## 6. התקנה והרצה מהירה (Windows)
 
@@ -670,6 +670,7 @@ REQ-USERS-04  staged 4  auto-rejected 0  retries 0
 | הרצה מלאה איטית (כ-3 דקות) | `python -m pytest -m "not slow"` (כ-51 שניות). הטסטים ה-`slow` מפעילים הרבה תהליכי דפדפן |
 | ה-generator ב-mock מתנגש בהרצה שנייה (`FAILED REQ-...: plan id ... already exists in ...`) | ה-id של התוכנית כבר קיים ב-`--plans` או ב-`--candidates`, וה-mock לא מכיל תשובת retry לכך. הריצו עם תיקיות scratch חדשות (`--std-dir`, `--candidates`, `--plans`, `--feedback`) |
 | `playwright install` לא הורד, או דפדפן חסר | `python -m playwright install chromium` |
+| `PermissionError: [WinError 5] Access is denied: '...\pytest-of-<user>\pytest-current'` בסוף ריצה שכל הטסטים בה עברו (קוד יציאה שאינו 0) | ניקוי התיקיות הממוספרות של pytest ב-temp של Windows נכשל במחיקת הקישור `pytest-current`. ב-`pytest.ini` מוגדר `--basetemp=.pytest_tmp` (ו-`.pytest_tmp/` ב-`.gitignore`), ואז pytest לא יוצר תיקיות ממוספרות או את הקישור. תהליכי pytest המשניים של בדיקת ה-mutants ושל ה-healing מקבלים כל אחד basetemp משלו בתוך תיקיית ה-scratch שלהם, כדי שלא ימחקו זה לזה קבצים |
 | תוכנית פגומה: `no test is run until they are fixed` | ה-hook של pytest מדפיס את שם הקובץ והשורות הבעייתיות. תקנו את ה-JSON, ובדקו עם `python -m engine.transpiler --check` |
 
 </div>

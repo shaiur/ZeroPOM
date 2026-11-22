@@ -136,7 +136,10 @@ def run_plans(plans: dict, *, env: dict, capture: bool = True) -> dict:
         run_env[SKIP_BUILD_ENV] = "1"  # never rebuild .zeropom_cache/ under a parallel session
         if capture:
             run_env[CAPTURE_ENV] = str(failures_dir)
-        command = [sys.executable, "-m", "pytest", str(scratch / "tests"), *PYTEST_ARGS, "--output", str(scratch / "output")]
+        command = [  # its own basetemp, like the mutation check's runs (addopts= drops the project's --basetemp)
+            sys.executable, "-m", "pytest", str(scratch / "tests"), *PYTEST_ARGS,
+            "--output", str(scratch / "output"), "--basetemp", str(scratch / "tmp"),
+        ]  # fmt: skip
         run = subprocess.run(
             command, cwd=ROOT, env=run_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=RUN_TIMEOUT_S, check=False,

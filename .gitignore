@@ -4,6 +4,9 @@ __pycache__/
 venv/
 test-results/
 allure-results/
+
+# pytest basetemp (pytest.ini): project-local, avoids the Windows pytest-current cleanup error
+.pytest_tmp/
 allure-report/
 
 # Generated tests: ephemeral build output, rebuilt from plans/ at every pytest session

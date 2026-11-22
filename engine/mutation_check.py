@@ -74,7 +74,10 @@ def _run_pytest(test_file: Path, mutant: str | None, scratch: Path, overrides: d
     if mutant is not None:
         env[MUTANT_ENV] = mutant
     output_dir = scratch / f"output-{mutant or 'healthy'}"
-    command = [sys.executable, "-m", "pytest", str(test_file), *_PYTEST_ARGS, "--output", str(output_dir)]
+    # Each run gets its own basetemp inside the scratch folder: the runs are parallel, and pytest empties a
+    # shared basetemp at start-up. (addopts= above also drops the project's own --basetemp.)
+    basetemp = scratch / f"tmp-{mutant or 'healthy'}"
+    command = [sys.executable, "-m", "pytest", str(test_file), *_PYTEST_ARGS, "--output", str(output_dir), "--basetemp", str(basetemp)]
     return subprocess.run(
         command, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=RUN_TIMEOUT_S, check=False,

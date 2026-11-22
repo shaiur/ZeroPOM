@@ -729,3 +729,49 @@ def test_the_existing_search_plans_still_pass_on_the_healthy_app(tmp_path, test_
     assert result["healthy_passed"] is True
     assert "search_ignored" in result["killed"]
     assert result["verdict"] == verdict, result["warnings"]
+
+
+# --- every pytest subprocess gets its own basetemp ---------------------------------------------
+
+
+def _record_commands(module, monkeypatch) -> list[list[str]]:
+    """Replace subprocess.run in a module by a recorder that answers "all passed"."""
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    return commands
+
+
+def _basetemp(command: list[str]) -> str:
+    return command[command.index("--basetemp") + 1]
+
+
+def test_parallel_mutation_runs_never_share_a_basetemp(tmp_path, monkeypatch):
+    commands = _record_commands(mutation_check, monkeypatch)
+    for mutant in (None, "search_ignored", "search_special_chars_break"):
+        mutation_check._run_pytest(tmp_path / "test_x.py", mutant, tmp_path)
+
+    basetemps = [_basetemp(command) for command in commands]
+    assert len(set(basetemps)) == 3  # one per run: pytest empties its basetemp at start-up
+    assert all(Path(path).parent == tmp_path for path in basetemps)  # inside the run's scratch folder, removed with it
+
+
+def test_the_healing_agents_pytest_run_has_its_own_basetemp_too(monkeypatch):
+    from agents import healing_agent
+
+    commands = _record_commands(healing_agent, monkeypatch)
+    plan = json.loads((PROJECT / "plans" / "account_menu_profile.json").read_text(encoding="utf-8"))
+    healing_agent.run_plans({plan["test_id"]: plan}, env={}, capture=False)
+
+    (command,) = commands
+    assert Path(_basetemp(command)).name == "tmp" and Path(_basetemp(command)).parent.name.startswith(healing_agent.SCRATCH_PREFIX)
+
+
+def test_pytest_ini_uses_a_project_local_basetemp_that_git_ignores():
+    ini = (PROJECT / "pytest.ini").read_text(encoding="utf-8")
+    assert "--basetemp=.pytest_tmp" in ini
+    assert ".pytest_tmp/" in (PROJECT / ".gitignore").read_text(encoding="utf-8").splitlines()
