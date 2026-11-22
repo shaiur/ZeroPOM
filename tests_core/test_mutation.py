@@ -83,7 +83,7 @@ def test_the_routes_are_not_even_registered_without_the_gate():
 
 def test_every_mutant_names_the_requirements_it_breaks_and_has_a_sentence_description():
     prd = (PROJECT / "prd" / "zeropom_demo_prd.md").read_text(encoding="utf-8")
-    assert len(MUTANTS) == 8 <= MAX_MUTANTS
+    assert len(MUTANTS) == 9 <= MAX_MUTANTS
     for name, mutant in MUTANTS.items():
         assert mutant["requirements"], name
         for requirement_id in mutant["requirements"]:
@@ -97,6 +97,7 @@ def test_the_mutants_are_tagged_with_the_requirements_they_really_break():
         "create_user_noop": ["REQ-USERS-01", "REQ-USERS-02"],
         "delete_user_noop": ["REQ-USERS-03"],
         "search_ignored": ["REQ-USERS-04"],
+        "search_special_chars_break": ["REQ-USERS-04"],
         "cart_add_ignored": ["REQ-CART-01"],
         "cart_total_wrong": ["REQ-CART-01", "REQ-CART-02"],  # an emptied cart must total 0 (CART-02, criterion 2)
         "cart_clear_ignored": ["REQ-CART-02"],
@@ -258,7 +259,7 @@ def test_relevant_mutants_match_the_requirement_list_not_the_area():
     assert relevant_mutants("REQ-USERS-01") == ["create_user_noop"]
     assert relevant_mutants("REQ-USERS-02") == ["create_user_noop"]
     assert relevant_mutants("REQ-USERS-03") == ["delete_user_noop"]
-    assert relevant_mutants("REQ-USERS-04") == ["search_ignored"]
+    assert relevant_mutants("REQ-USERS-04") == ["search_ignored", "search_special_chars_break"]
     assert relevant_mutants("REQ-CART-01") == ["cart_add_ignored", "cart_total_wrong"]
     assert relevant_mutants("REQ-CART-02") == ["cart_total_wrong", "cart_clear_ignored"]
     assert relevant_mutants("REQ-AUTH-01") == ["login_ignored"]
@@ -286,7 +287,7 @@ def test_a_strong_existing_test_kills_every_relevant_mutant(tmp_path):
 
 
 @pytest.mark.slow
-def test_a_delete_checked_only_by_its_toast_is_an_empty_test(tmp_path, monkeypatch):
+def test_a_delete_checked_only_by_its_toast_kills_no_known_mutant(tmp_path, monkeypatch):
     scratch_dirs = []
     real_mkdtemp = mutation_check.tempfile.mkdtemp
 
@@ -305,7 +306,7 @@ def test_a_delete_checked_only_by_its_toast_is_an_empty_test(tmp_path, monkeypat
 
     result = run_mutation_check(test_file, "REQ-USERS-03")
 
-    assert result["verdict"] == "empty_test"  # the toast is shown whether or not the row is deleted
+    assert result["verdict"] == "no_known_mutant_killed"  # the toast is shown whether or not the row is deleted
     assert (result["relevant"], result["killed"], result["survived"]) == (["delete_user_noop"], [], ["delete_user_noop"])
     assert result["kill_rate"] == 0.0
     assert "Survived delete_user_noop: this test would still pass if deleting a user did nothing." in result["warnings"]
@@ -329,7 +330,7 @@ def test_a_test_that_kills_one_of_two_mutants_is_weak(tmp_path):
 
 
 @pytest.mark.slow
-def test_a_plan_with_only_a_non_relevant_assertion_is_an_empty_test(tmp_path):
+def test_a_plan_with_only_a_non_relevant_assertion_kills_no_known_mutant(tmp_path):
     test_file = write_test(tmp_path, "greeting_only", "REQ-CART-01", [
         {"action": "ui.open_page", "args": {"path": "/"}},
         {"action": "ui.expect_visible", "args": {"text": "Welcome, admin"}},
@@ -337,7 +338,7 @@ def test_a_plan_with_only_a_non_relevant_assertion_is_an_empty_test(tmp_path):
 
     result = run_mutation_check(test_file, "REQ-CART-01")
 
-    assert result["verdict"] == "empty_test"
+    assert result["verdict"] == "no_known_mutant_killed"
     assert result["killed"] == [] and result["survived"] == ["cart_add_ignored", "cart_total_wrong"]
     assert result["kill_rate"] == 0.0
 
@@ -500,20 +501,23 @@ WEAK_DELETE = {
 
 
 @pytest.mark.slow
-def test_the_generator_auto_rejects_the_toast_only_delete_as_an_empty_test(tmp_path, offline_llm):
+def test_the_generator_stages_the_toast_only_delete_for_the_human_instead_of_rejecting_it(tmp_path, offline_llm):
     dirs = gen_dirs(tmp_path)
 
     staged = generator_agent.generate_plans("REQ-USERS-03", std("REQ-USERS-03"), **dirs)
 
-    assert staged == []  # the v1 answer only checks the toast: no USERS mutant is noticed
-    assert review_gate.list_candidates(dirs["candidates_dir"]) == []
-    assert (dirs["candidates_dir"] / "rejected" / "delete_user_confirmation.json").is_file()
-    (record,) = feedback(dirs)
-    assert (record["decision"], record["category"]) == ("auto_rejected", "empty_test")
-    assert record["mutation"]["verdict"] == "empty_test"
-    assert record["mutation"]["survived"] == ["delete_user_noop"]
-    assert "kills none of the relevant mutants" in record["note"]
-    assert record["generated_plan"]["test_id"] == "delete_user_confirmation"
+    # The v1 answer only checks the toast: no USERS mutant is noticed. That is relative to the planted
+    # mutants, so a human decides; only fails_on_healthy is rejected automatically.
+    assert [plan["test_id"] for plan in staged] == ["delete_user_confirmation"]
+    candidate = dirs["candidates_dir"] / "delete_user_confirmation.json"
+    assert review_gate.list_candidates(dirs["candidates_dir"]) == [candidate]
+    assert not (dirs["candidates_dir"] / "rejected").exists()
+    assert feedback(dirs) == []  # no auto_rejected record
+    saved = review_gate.load_mutation(candidate)
+    assert saved["verdict"] == "no_known_mutant_killed"
+    assert saved["survived"] == ["delete_user_noop"]
+    text = review_gate.preview(candidate, std_dir=PROJECT / "std")
+    assert "WARNING: this test kills none of the known mutants for REQ-USERS-03." in text
 
 
 @pytest.mark.slow
@@ -630,11 +634,11 @@ def test_a_broken_check_keeps_the_candidate_unchecked(tmp_path, offline_llm, mon
 
 @pytest.mark.slow
 @pytest.mark.parametrize("test_id", ["valid_login_shows_welcome", "login_through_cookie_overlay"])
-def test_the_auth_01_tests_are_no_longer_empty_tests(tmp_path, test_id):
+def test_the_auth_01_tests_no_longer_kill_no_known_mutant(tmp_path, test_id):
     result = run_mutation_check(transpiled_plan(tmp_path, test_id), "REQ-AUTH-01")
 
     assert result["relevant"] == ["login_ignored"]
-    assert result["verdict"] == "strong", result["warnings"]  # before: empty_test against auth_error_hidden
+    assert result["verdict"] == "strong", result["warnings"]  # before: no_known_mutant_killed against auth_error_hidden
     assert result["killed"] == ["login_ignored"] and result["kill_rate"] == 1.0
 
 
@@ -650,3 +654,78 @@ def test_a_correct_auth_01_candidate_is_not_auto_rejected(tmp_path, offline_llm)
     for plan in staged:
         saved = json.loads((dirs["candidates_dir"] / f"{plan['test_id']}.mutation.json").read_text(encoding="utf-8"))
         assert (saved["verdict"], saved["killed"]) == ("strong", ["login_ignored"])
+
+
+# --- search_special_chars_break (REQ-USERS-04) ---------------------------------------------
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("term, rows", [("@", 0), ("a.b", 0), ("bob-", 0), ("Alice", 1), ("alice", 1), ("", 3)])
+def test_search_special_chars_break_shows_no_rows_for_a_term_with_a_special_character(logged_in_page, api, term, rows):
+    set_mutant(api, "search_special_chars_break")
+    reload_app(logged_in_page)
+    ui_blocks.expect_table_row(logged_in_page, "Bob Levi")
+    ui_blocks.smart_fill(logged_in_page, "Search users", term)
+    logged_in_page.wait_for_timeout(200)  # let the input handler run; the table never reloads on typing
+    assert logged_in_page.locator("#users-body tr").count() == rows
+
+
+@pytest.mark.ui
+def test_healthy_search_shows_all_three_rows_for_an_at_sign(logged_in_page):
+    ui_blocks.smart_fill(logged_in_page, "Search users", "@")  # every email contains "@"
+    for name in ("Alice Cohen", "Bob Levi", "Dana Mizrahi"):
+        ui_blocks.expect_table_row(logged_in_page, name)
+
+
+AT_SIGN_SHOWS_EVERYONE = [
+    {"action": "ui.smart_fill", "args": {"label": "Search users", "value": "@"}},
+    {"action": "ui.expect_table_row", "args": {"row_text": "Alice Cohen"}},
+    {"action": "ui.expect_table_row", "args": {"row_text": "Bob Levi"}},
+    {"action": "ui.expect_table_row", "args": {"row_text": "Dana Mizrahi"}},
+]
+NARROW_THEN_AT_SIGN = [
+    {"action": "ui.smart_fill", "args": {"label": "Search users", "value": "Alice"}},
+    {"action": "ui.expect_table_row", "args": {"row_text": "Alice Cohen"}},
+    {"action": "ui.expect_table_row", "args": {"row_text": "Bob Levi", "present": False}},
+    {"action": "ui.smart_fill", "args": {"label": "Search users", "value": "@"}},
+    {"action": "ui.expect_table_row", "args": {"row_text": "Alice Cohen"}},
+    {"action": "ui.expect_table_row", "args": {"row_text": "Bob Levi"}},
+    {"action": "ui.expect_table_row", "args": {"row_text": "Dana Mizrahi"}},
+]
+
+
+@pytest.mark.slow
+def test_typing_an_at_sign_kills_only_search_special_chars_break_so_the_test_is_weak(tmp_path):
+    test_file = write_test(tmp_path, "at_sign_shows_everyone", "REQ-USERS-04", AT_SIGN_SHOWS_EVERYONE)
+
+    result = run_mutation_check(test_file, "REQ-USERS-04")
+
+    assert result["healthy_passed"] is True
+    assert result["relevant"] == ["search_ignored", "search_special_chars_break"]
+    assert (result["killed"], result["survived"]) == (["search_special_chars_break"], ["search_ignored"])
+    assert result["verdict"] == "weak" and result["kill_rate"] == 0.5  # "all users visible" is also what an ignored filter shows
+
+
+@pytest.mark.slow
+def test_narrowing_first_and_then_typing_an_at_sign_kills_both_search_mutants(tmp_path):
+    test_file = write_test(tmp_path, "narrow_then_at_sign", "REQ-USERS-04", NARROW_THEN_AT_SIGN)
+
+    result = run_mutation_check(test_file, "REQ-USERS-04")
+
+    assert result["healthy_passed"] is True
+    assert sorted(result["killed"]) == ["search_ignored", "search_special_chars_break"] and result["survived"] == []
+    assert result["verdict"] == "strong"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("test_id, verdict", [
+    ("search_users_by_email_fragment", "strong"),  # "bob@" has a special character
+    ("search_users_by_name_filters_table", "weak"),  # only plain words: the new mutant survives
+    ("search_users_clear_restores_rows", "weak"),
+])  # fmt: skip
+def test_the_existing_search_plans_still_pass_on_the_healthy_app(tmp_path, test_id, verdict):
+    result = run_mutation_check(transpiled_plan(tmp_path, test_id), "REQ-USERS-04")
+
+    assert result["healthy_passed"] is True
+    assert "search_ignored" in result["killed"]
+    assert result["verdict"] == verdict, result["warnings"]

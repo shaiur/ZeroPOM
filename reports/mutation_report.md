@@ -5,8 +5,8 @@ once per relevant mutant (a deliberate bug that breaks the test's requirement). 
 when the test fails against it. Survivors are findings about our own suite; they are reported
 here, not hidden.
 
-**Overall kill rate: 15/15 (100%)** over 14 measurable tests.
-Verdicts: fails_on_healthy 0, empty_test 0, weak 0, strong 14, not_measurable 3.
+**Overall kill rate: 16/18 (89%)** over 14 measurable tests.
+Verdicts: fails_on_healthy 0, no_known_mutant_killed 0, weak 2, strong 12, not_measurable 3.
 
 | Test | Requirement | Verdict | Killed/relevant | Survivors |
 |---|---|---|---|---|
@@ -22,11 +22,16 @@ Verdicts: fails_on_healthy 0, empty_test 0, weak 0, strong 14, not_measurable 3.
 | login_through_cookie_overlay | REQ-AUTH-01 | strong | 1/1 | - |
 | login_unknown_user_shows_error | REQ-AUTH-02 | strong | 1/1 | - |
 | login_wrong_password_shows_error | REQ-AUTH-02 | strong | 1/1 | - |
-| search_users_by_email_fragment | REQ-USERS-04 | strong | 1/1 | - |
-| search_users_by_name_filters_table | REQ-USERS-04 | strong | 1/1 | - |
-| search_users_clear_restores_rows | REQ-USERS-04 | strong | 1/1 | - |
+| search_users_by_email_fragment | REQ-USERS-04 | strong | 2/2 | - |
+| search_users_by_name_filters_table | REQ-USERS-04 | weak | 1/2 | search_special_chars_break |
+| search_users_clear_restores_rows | REQ-USERS-04 | weak | 1/2 | search_special_chars_break |
 | ui_user_readable_via_api | REQ-USERS-02 | strong | 1/1 | - |
 | valid_login_shows_welcome | REQ-AUTH-01 | strong | 1/1 | - |
+
+## Survivor warnings
+
+- `search_users_by_name_filters_table`: Survived search_special_chars_break: this test would still pass if searching for a term with a special character such as @ showed no rows at all.
+- `search_users_clear_restores_rows`: Survived search_special_chars_break: this test would still pass if searching for a term with a special character such as @ showed no rows at all.
 
 ## Mutants
 
@@ -35,6 +40,7 @@ Verdicts: fails_on_healthy 0, empty_test 0, weak 0, strong 14, not_measurable 3.
 | create_user_noop | REQ-USERS-01, REQ-USERS-02 | creating a user returned an id but stored nothing |
 | delete_user_noop | REQ-USERS-03 | deleting a user did nothing |
 | search_ignored | REQ-USERS-04 | the user search had no effect and every row stayed visible |
+| search_special_chars_break | REQ-USERS-04 | searching for a term with a special character such as @ showed no rows at all |
 | cart_add_ignored | REQ-CART-01 | adding a product reported success but left the cart unchanged |
 | cart_total_wrong | REQ-CART-01, REQ-CART-02 | the cart total was off by 1.00 |
 | cart_clear_ignored | REQ-CART-02 | clearing the cart reported success but the cart kept its items |

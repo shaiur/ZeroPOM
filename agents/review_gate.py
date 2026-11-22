@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agents import llm
-from engine.mutation_check import format_result
+from engine.mutation_check import format_result, normalize_verdict
 from engine.schema import plan_errors
 from engine.transpiler import transpile
 
@@ -43,7 +43,7 @@ REVIEW_CATEGORIES = (  # what a reviewer picks from in the review gate
     "redundant_step",
     "wrong_data",
     "missed_requirement",
-    "empty_test",
+    "no_known_mutant_killed",
     "fails_on_healthy",
     "invalid_plan",
     "other",
@@ -80,6 +80,19 @@ def skill_version(skill_path=SKILL_PATH):
     if found is None:
         raise ValueError(f"{Path(skill_path).name}: the first line must be 'skill_version: <number>'")
     return int(found[1]) if found[1].isdigit() else found[1]
+
+
+def normalize_record(record: dict) -> dict:
+    """A copy of a feedback record with the current verdict names (old logs say "empty_test").
+
+    The log itself is append-only and never rewritten; readers call this when they load it.
+    """
+    record = dict(record)
+    if record.get("category") is not None:
+        record["category"] = normalize_verdict(record["category"])
+    if isinstance(record.get("mutation"), dict) and "verdict" in record["mutation"]:
+        record["mutation"] = {**record["mutation"], "verdict": normalize_verdict(record["mutation"]["verdict"])}
+    return record
 
 
 def _check_category(decision: str, category: str | None) -> None:
@@ -160,15 +173,32 @@ def mutation_path(candidate) -> Path:
 def load_mutation(candidate) -> dict | None:
     """The mutation check result saved next to a candidate, or None if it was skipped."""
     path = mutation_path(candidate)
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    if not path.is_file():
+        return None
+    result = json.loads(path.read_text(encoding="utf-8"))
+    return {**result, "verdict": normalize_verdict(result["verdict"])}  # a result staged before the rename
 
 
 def load_plan_file(path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def no_mutant_killed_warning(mutation: dict | None, req_id: str) -> str:
+    """The prominent preview warning for a test that kills none of the known mutants ("" for any other result)."""
+    if not mutation or mutation.get("verdict") != "no_known_mutant_killed":
+        return ""
+    return (
+        f"WARNING: this test kills none of the known mutants for {req_id}. "
+        "Approve only if it guards a different risk; say which in the note.\n\n"
+    )
+
+
 def preview(candidate, *, std_dir=STD_DIR) -> str:
-    """What a reviewer needs to judge a candidate: its STD, then the Python it would become."""
+    """What a reviewer needs to judge a candidate: its own STD case, then the Python it would become.
+
+    The plan's test_case_id picks one "## TC-..." section; without it (or when it is not in the STD)
+    the whole STD of the requirement is shown.
+    """
     candidate = Path(candidate)
     plan = load_plan_file(candidate)
     req_id = plan.get("requirement_id", "?")
@@ -180,6 +210,7 @@ def preview(candidate, *, std_dir=STD_DIR) -> str:
     checked = format_result(mutation) if mutation else "Mutation check: skipped (generated with --skip-mutation)"
     return (
         f"=== {candidate.stem}  [{req_id}]  {plan.get('title', '')}\n\n"
+        f"{no_mutant_killed_warning(mutation, req_id)}"
         f"--- STD for {req_id}\n{std_text}\n\n"
         f"--- Generated test (transpiled)\n{code}\n\n"
         f"--- {checked}\n"
@@ -264,6 +295,11 @@ def approve(candidate, plan: dict, *, plans_dir=PLANS_DIR) -> Path:
     return plan_path
 
 
+def note_is_required(mutation: dict | None, decision: str) -> bool:
+    """An approval (clean or edited) of a test that kills no known mutant must say what risk it guards."""
+    return decision in ("approved", "edited") and bool(mutation) and mutation.get("verdict") == "no_known_mutant_killed"
+
+
 def reject_candidate(candidate) -> Path:
     """Move a candidate (and its mutation result, if any) to candidates/rejected/; return its new path."""
     candidate = Path(candidate)
@@ -291,6 +327,8 @@ def decide(
     _check_category(decision, category)  # before touching any file
     candidate = Path(candidate)
     generated = load_plan_file(candidate)
+    if note_is_required(load_mutation(candidate), decision) and not note.strip():
+        raise ValueError("this test kills none of the known mutants; the note must say which other risk it guards")
     record = {
         "test_id": candidate.stem,
         "requirement_id": generated.get("requirement_id", "?"),
@@ -394,6 +432,24 @@ def _ask_category(input_fn, print_fn) -> str:
         print_fn("  Please type one of the numbers above.")
 
 
+def _ask_note(candidate: Path, decision: str, input_fn, print_fn) -> str:
+    """The reviewer's note; optional, except for a test that kills no known mutant (asked again until given)."""
+    if not note_is_required(load_mutation(candidate), decision):
+        return input_fn("Note (optional): ").strip()
+    return _required_note(candidate, decision, input_fn, print_fn)
+
+
+def _required_note(candidate: Path, decision: str, input_fn, print_fn) -> str:
+    """Ask for a note only when one is required (see note_is_required); "" otherwise."""
+    if not note_is_required(load_mutation(candidate), decision):
+        return ""
+    while True:
+        note = input_fn("Note (required: which other risk does this test guard?): ").strip()
+        if note:
+            return note
+        print_fn("  The note cannot be empty for this test.")
+
+
 def _edit_until_valid(candidate: Path, input_fn, print_fn, edit_fn) -> dict | None:
     """Open the candidate in the editor until the plan is valid. None if the reviewer cancels."""
     text = candidate.read_text(encoding="utf-8")
@@ -449,7 +505,8 @@ def _review_one(candidate: Path, input_fn, print_fn, edit_fn, dirs: dict) -> str
         if choice in ("q", "quit"):
             return "quit"
         if choice in ("a", "approve"):
-            result = decide(candidate, "approved", note=input_fn("Note (optional): ").strip(), **dirs)
+            note = _ask_note(candidate, "approved", input_fn, print_fn)
+            result = decide(candidate, "approved", note=note, **dirs)
             print_fn("Approved -> " + ", ".join(_show(path) for path in result["paths"]))
             return "approved"
         if choice in ("r", "reject"):
@@ -466,12 +523,13 @@ def _review_one(candidate: Path, input_fn, print_fn, edit_fn, dirs: dict) -> str
             if plan == generated:
                 print_fn("No changes were made.")
                 if input_fn("Approve it unchanged? [y/n]: ").strip().lower() == "y":
-                    decide(candidate, "approved", **dirs)
+                    decide(candidate, "approved", note=_required_note(candidate, "approved", input_fn, print_fn), **dirs)
                     return "approved"
                 continue
             print_fn("Your changes:\n" + format_diff(step_diff(generated, plan)))
             category = _ask_category(input_fn, print_fn)
-            result = decide(candidate, "edited", category=category, note=input_fn("Note (optional): ").strip(), edited_plan=plan, **dirs)
+            note = _ask_note(candidate, "edited", input_fn, print_fn)
+            result = decide(candidate, "edited", category=category, note=note, edited_plan=plan, **dirs)
             print_fn("Approved (edited) -> " + ", ".join(_show(path) for path in result["paths"]))
             return "edited"
         print_fn("Please type a, e, r, s or q.")

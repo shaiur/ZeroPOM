@@ -356,7 +356,7 @@ def test_metrics_formulas_on_a_small_log():
         record(4, "edited", "wrong_data", diff=diff_one),
         record(5, "rejected", "wrong_data"),
         record(6, "auto_rejected", "invalid_plan"),
-        record(7, "auto_rejected", "empty_test", mutation={"kill_rate": 0.0}),
+        record(7, "auto_rejected", "no_known_mutant_killed", mutation={"kill_rate": 0.0}),
     ]
 
     m = metrics.version_metrics(log)
@@ -365,7 +365,7 @@ def test_metrics_formulas_on_a_small_log():
     assert m["first_pass_rate"] == 2 / 5
     assert m["avg_edited_steps"] == 1.5  # (2 + 1) / 2 edits
     assert m["rejections"] == {"wrong_data": 1}
-    assert m["auto_rejections"] == {"invalid_plan": 1, "empty_test": 1}
+    assert m["auto_rejections"] == {"invalid_plan": 1, "no_known_mutant_killed": 1}
     assert m["avg_kill_rate"] == pytest.approx(0.5)  # (1.0 + 0.5 + 0.0) / 3; None is not measured
     assert metrics.version_metrics([])["first_pass_rate"] is None
 

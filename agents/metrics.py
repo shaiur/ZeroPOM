@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from agents.llm import setting
-from agents.review_gate import FEEDBACK_PATH, ROOT
+from agents.review_gate import FEEDBACK_PATH, ROOT, normalize_record
 
 OUT_PATH = ROOT / "reports" / "metrics.md"
 MAX_VERSIONS = 5
@@ -27,7 +27,7 @@ def load_records(path=FEEDBACK_PATH) -> list[dict]:
     path = Path(path)
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [normalize_record(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]  # old logs: empty_test
 
 
 def _version_key(version):

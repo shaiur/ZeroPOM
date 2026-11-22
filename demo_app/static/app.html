@@ -233,7 +233,9 @@
 
     function renderUsers() {
       const query = mutant === "search_ignored" ? "" : $("user-search").value.trim().toLowerCase();
-      const visible = allUsers.filter((u) =>
+      // search_special_chars_break: a term with any non-alphanumeric character shows no rows (as if the filter crashed).
+      const crashed = mutant === "search_special_chars_break" && /[^a-z0-9]/i.test(query);
+      const visible = crashed ? [] : allUsers.filter((u) =>
         [u.name, u.email, u.role].some((field) => field.toLowerCase().includes(query)));
       $("users-body").replaceChildren(...visible.map(userRow));
     }

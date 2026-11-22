@@ -59,7 +59,7 @@ MAX_OUTPUT_CHARS = 1_500
 
 CLASSIFICATIONS = ("ui_change", "product_bug", "locator_in_macro", "unknown")
 DECISIONS = ("approved", "rejected", "auto_rejected", "reported")
-VERDICT_ORDER = ("fails_on_healthy", "empty_test", "not_measurable", "weak", "strong")  # worst -> best
+VERDICT_ORDER = ("fails_on_healthy", "no_known_mutant_killed", "not_measurable", "weak", "strong")  # worst -> best
 APPROVAL_PROMPT = "UI changed. Approve fix? (y/n) "
 
 # Context budget: the whole LLM input stays within llm.MAX_INPUT_CHARS, with room for one retry note.

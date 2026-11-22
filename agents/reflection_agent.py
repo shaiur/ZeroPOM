@@ -24,7 +24,7 @@ from collections import Counter
 from pathlib import Path
 
 from agents import llm
-from agents.review_gate import FEEDBACK_PATH, ROOT, SKILL_PATH, format_diff, skill_version
+from agents.review_gate import FEEDBACK_PATH, ROOT, SKILL_PATH, format_diff, normalize_record, skill_version
 from engine.catalog import ACTIONS
 
 HISTORY_DIR = ROOT / "skills" / "history"
@@ -66,7 +66,7 @@ def read_feedback(path=FEEDBACK_PATH) -> list[dict]:
     path = Path(path)
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [normalize_record(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]  # old logs: empty_test
 
 
 def current_batch(records: list[dict], version) -> list[dict]:
@@ -174,15 +174,15 @@ def _cut(text: str, limit: int) -> str:
 
 def _label(record: dict) -> str:
     if record.get("decision") == "approved":
-        return "approved, mutation weak"
+        return f"approved, mutation {(record.get('mutation') or {}).get('verdict')}"
     return f"{record.get('decision')}/{record.get('category')}"
 
 
 def _is_lesson(record: dict) -> bool:
-    """A record worth showing: any non-approval, or an approval whose test let mutants survive."""
+    """A record worth showing: any non-approval, or an approval whose test let mutants survive (weak, or no known mutant killed)."""
     if record.get("decision") != "approved":
         return True
-    return (record.get("mutation") or {}).get("verdict") == "weak"
+    return (record.get("mutation") or {}).get("verdict") in ("weak", "no_known_mutant_killed")
 
 
 def representative_records(records: list[dict], limit: int = MAX_REPRESENTATIVE) -> list[dict]:

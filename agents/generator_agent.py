@@ -6,8 +6,10 @@
 
 After a plan is valid and staged, a temporary transpiled copy runs through the mutation check
 (engine/mutation_check.py). A test that fails on the healthy app, or that kills no relevant mutant,
-is auto-rejected (category fails_on_healthy / empty_test); otherwise the result is saved next to
-the candidate as candidates/<test_id>.mutation.json for the Review Gate preview.
+is auto-rejected (category fails_on_healthy); otherwise the result is saved next to the candidate as
+candidates/<test_id>.mutation.json for the Review Gate preview. A test that kills no known mutant
+(verdict no_known_mutant_killed) is staged like a weak one: the verdict is relative to the planted
+mutants and says nothing about a risk they do not model, so a human decides.
 
 Context budget (hard caps, enforced in code): a PRD chunk is at most MAX_REQUIREMENT_CHARS,
 a generated STD at most MAX_STD_CHARS, the list of existing test ids at most MAX_EXISTING_IDS
@@ -49,7 +51,7 @@ MAX_PLAN_CHARS = 4_500  # compact JSON of one plan sent back to the LLM
 MAX_ERROR_CHARS = 1_500
 MAX_RETRIES = 2
 MAX_PLANS_PER_REQUIREMENT = 8  # a runaway answer must not start dozens of retry calls
-MUTATION_REJECTS = ("fails_on_healthy", "empty_test")  # verdicts that auto-reject a candidate
+MUTATION_REJECTS = ("fails_on_healthy",)  # verdicts that auto-reject a candidate
 
 STD_SYSTEM = """You are a QA engineer writing a Software Test Document (STD) for ONE product requirement.
 Turn its acceptance criteria into concrete test cases. Output only Markdown, in this format:
@@ -308,9 +310,7 @@ def check_candidate(plan: dict) -> dict:
 
 
 def _mutation_note(result: dict) -> str:
-    if result["verdict"] == "fails_on_healthy":
-        return "the test fails on the healthy app"
-    return f"the test kills none of the relevant mutants ({', '.join(result['relevant'])})"
+    return "the test fails on the healthy app"  # the only verdict that auto-rejects (MUTATION_REJECTS)
 
 
 def _generate_plans(

@@ -580,8 +580,8 @@ def test_validation_calls_a_worse_mutation_verdict_unsafe_and_measures_with_the_
 
 @pytest.mark.parametrize("original, healed, ok", [
     ("strong", "strong", True), ("weak", "strong", True), ("not_measurable", "not_measurable", True),
-    ("strong", "weak", False), ("weak", "not_measurable", False), ("not_measurable", "empty_test", False),
-    ("empty_test", "fails_on_healthy", False),
+    ("strong", "weak", False), ("weak", "not_measurable", False), ("not_measurable", "no_known_mutant_killed", False),
+    ("no_known_mutant_killed", "fails_on_healthy", False),
 ])  # fmt: skip
 def test_the_verdict_order(original, healed, ok):
     verdicts = iter([{"verdict": original}, {"verdict": healed}])

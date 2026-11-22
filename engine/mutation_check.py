@@ -32,7 +32,10 @@ ROOT = Path(__file__).resolve().parent.parent
 PLANS_DIR = ROOT / "plans"
 REPORT_PATH = ROOT / "reports" / "mutation_report.md"
 
-VERDICTS = ("fails_on_healthy", "empty_test", "weak", "strong", "not_measurable")
+VERDICTS = ("fails_on_healthy", "no_known_mutant_killed", "weak", "strong", "not_measurable")
+# "no_known_mutant_killed" is relative to the planted mutants: the test may still guard a risk none of them
+# models. Records written before the rename say "empty_test" (see normalize_verdict).
+LEGACY_VERDICTS = {"empty_test": "no_known_mutant_killed"}
 DEFAULT_WORKERS = 3  # mutants of one test run in parallel; no requirement has more than three
 RUN_TIMEOUT_S = 300
 SKIP_BUILD_ENV = "ZEROPOM_SKIP_CACHE_BUILD"  # same name as in the root conftest
@@ -42,6 +45,11 @@ MAX_EXCERPT_CHARS = 1_500  # tail of the pytest output kept when the healthy run
 # The project's addopts (verbose, Allure, traces, screenshots) are replaced: a mutation run only
 # needs the exit code, and must not write into the real allure-results/ or test-results/.
 _PYTEST_ARGS = ("-q", "-o", "addopts=", "--browser", "chromium", "-p", "no:cacheprovider")
+
+
+def normalize_verdict(verdict):
+    """The current name of a verdict; records written before the rename say "empty_test"."""
+    return LEGACY_VERDICTS.get(verdict, verdict)
 
 
 def relevant_mutants(requirement_id: str) -> list[str]:
@@ -87,7 +95,7 @@ def _verdict(healthy_passed: bool, relevant: list, killed: list) -> str:
     if not relevant:
         return "not_measurable"
     if not killed:
-        return "empty_test"
+        return "no_known_mutant_killed"
     return "strong" if len(killed) == len(relevant) else "weak"
 
 

@@ -26,6 +26,12 @@ MUTANTS = {
         "requirements": ["REQ-USERS-04"],
         "description": "the user search had no effect and every row stayed visible",
     },
+    "search_special_chars_break": {
+        # REQ-USERS-04 criterion: a search term never breaks the table. Only terms with a character
+        # other than a letter or digit (e.g. "@", ".", "-") are affected; plain words still filter.
+        "requirements": ["REQ-USERS-04"],
+        "description": "searching for a term with a special character such as @ showed no rows at all",
+    },
     "cart_add_ignored": {
         "requirements": ["REQ-CART-01"],
         "description": "adding a product reported success but left the cart unchanged",

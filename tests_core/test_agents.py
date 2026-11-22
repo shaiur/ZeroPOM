@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from agents import generator_agent, healing_agent, llm, reflection_agent
+from agents import generator_agent, healing_agent, llm, metrics, reflection_agent
 from engine import mutation_check
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -909,6 +909,78 @@ def test_preview_shows_the_std_and_the_transpiled_python(tmp_path):
         "login_wrong_password_shows_error",
     ]
     assert "no STD file" in review_gate.preview(candidates / "login_wrong_password_shows_error.json", std_dir=tmp_path / "nope")
+
+
+STD_TWO_CASES = (
+    "## TC-REQ-AUTH-02-01: A wrong password is rejected\n**Steps:**\n1. Type a wrong password.\n\n"
+    "## TC-REQ-AUTH-02-02: An unknown user is rejected\n**Steps:**\n1. Type an unknown user.\n"
+)
+
+
+def staged_by_hand(tmp_path: Path, *, test_case_id, verdict=None) -> Path:
+    """One candidate for REQ-AUTH-02 with a two-case STD (and a mutation result when a verdict is given)."""
+    (tmp_path / "std").mkdir(exist_ok=True)
+    (tmp_path / "std" / "REQ-AUTH-02.md").write_text(STD_TWO_CASES, encoding="utf-8")
+    plan = good_plan("hand_staged", "REQ-AUTH-02")
+    if test_case_id:
+        plan["test_case_id"] = test_case_id
+    candidate = tmp_path / "candidates" / "hand_staged.json"
+    candidate.parent.mkdir(exist_ok=True)
+    candidate.write_text(json.dumps(plan), encoding="utf-8")
+    if verdict:
+        result = {"verdict": verdict, "relevant": ["auth_error_hidden"], "killed": [], "survived": ["auth_error_hidden"],
+                  "kill_rate": 0.0, "warnings": []}  # fmt: skip
+        review_gate.mutation_path(candidate).write_text(json.dumps(result), encoding="utf-8")
+    return candidate
+
+
+def test_preview_warns_when_no_known_mutant_is_killed_and_not_otherwise(tmp_path):
+    warning = "WARNING: this test kills none of the known mutants for REQ-AUTH-02. Approve only if it guards a different risk; say which in the note."
+    candidate = staged_by_hand(tmp_path, test_case_id=None, verdict="no_known_mutant_killed")
+    assert warning in review_gate.preview(candidate, std_dir=tmp_path / "std")
+    for verdict in ("weak", "strong"):
+        candidate = staged_by_hand(tmp_path, test_case_id=None, verdict=verdict)
+        assert "WARNING" not in review_gate.preview(candidate, std_dir=tmp_path / "std")
+
+
+def test_approving_a_no_known_mutant_killed_test_needs_a_note_and_keeps_the_verdict(tmp_path):
+    candidate = staged_by_hand(tmp_path, test_case_id=None, verdict="no_known_mutant_killed")
+    dirs = gate_dirs(tmp_path)
+    with pytest.raises(ValueError, match="note must say which other risk"):
+        review_gate.decide(candidate, "approved", note="  ", **dirs)
+    assert candidate.is_file() and read_feedback(dirs["feedback_path"]) == []  # nothing happened
+
+    asked, shown = [], []
+    counts = review_gate.review_interactive(
+        candidates_dir=candidate.parent, std_dir=tmp_path / "std", print_fn=shown.append,
+        input_fn=scripted(["a", "", "  ", "guards search on special characters"], asked), **dirs,
+    )  # fmt: skip
+
+    assert counts["approved"] == 1
+    assert sum("Note (required" in prompt for prompt in asked) == 3  # asked again until it was given
+    (record,) = read_feedback(dirs["feedback_path"])
+    assert (record["decision"], record["note"]) == ("approved", "guards search on special characters")
+    assert record["mutation"]["verdict"] == "no_known_mutant_killed"  # the verdict stays on the record
+
+
+def test_a_weak_candidate_still_needs_no_note(tmp_path):
+    candidate = staged_by_hand(tmp_path, test_case_id=None, verdict="weak")
+    assert review_gate.decide(candidate, "approved", **gate_dirs(tmp_path))["decision"] == "approved"
+
+
+def test_old_records_and_results_that_say_empty_test_read_as_no_known_mutant_killed(tmp_path):
+    old = {"test_id": "t", "decision": "auto_rejected", "category": "empty_test", "mutation": {"verdict": "empty_test", "kill_rate": 0.0}}
+    log = tmp_path / "feedback.jsonl"
+    log.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    for read in (reflection_agent.read_feedback, metrics.load_records):
+        (record,) = read(log)
+        assert (record["category"], record["mutation"]["verdict"]) == ("no_known_mutant_killed", "no_known_mutant_killed")
+    assert log.read_text(encoding="utf-8") == json.dumps(old) + "\n"  # the log is never rewritten
+    assert metrics.version_metrics(metrics.load_records(log))["auto_rejections"] == {"no_known_mutant_killed": 1}
+
+    candidate = staged_by_hand(tmp_path, test_case_id=None, verdict="empty_test")  # staged before the rename
+    assert review_gate.load_mutation(candidate)["verdict"] == "no_known_mutant_killed"
+    assert "no_known_mutant_killed" in review_gate.CATEGORIES and "empty_test" not in review_gate.CATEGORIES
 
 
 def test_record_decision_validates_and_appends_json_lines(tmp_path):
