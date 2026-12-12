@@ -1,230 +1,111 @@
-<div dir="rtl">
+**English** | [עברית](README.he.md)
 
-# ZeroPOM: אוטומציית בדיקות AI-native
-
-</div>
+# ZeroPOM: AI-native test automation
 
 <p align="center">
-  <img src="docs/architecture_he.png" width="640" alt="ארכיטקטורת ZeroPOM: הזרימה המלאה">
+  <img src="docs/architecture_en.png" width="640" alt="ZeroPOM architecture: the complete flow">
 </p>
 
-<div dir="rtl">
+ZeroPOM is a test-automation framework built around an AI that **never writes test code**. It writes **test plans as JSON**. A Pydantic schema enforces the shape of every plan, a deterministic transpiler turns each plan into a flat pytest + Playwright test, and a human approves everything that matters: every new plan, every skill update, every fix to a failing test.
 
-<sub>הדיאגרמה בגרסה האנגלית: [docs/architecture_en.png](docs/architecture_en.png)</sub>
+**The AI proposes, the code enforces, a human decides.**
 
-## 1. ZeroPOM: מה זה
+> **POC: built to prove an architecture, not to be a production product.**
+> The system under test (`demo_app/`) is a small demo store, built on purpose to contain real automation traps. Section 11 lists what this does and does not prove.
 
-ZeroPOM הוא framework לאוטומציית בדיקות שבנוי סביב AI. ה-AI **לא כותב קוד בדיקה**: הוא כותב **תוכניות בדיקה (plans) כ-JSON**. סכמת Pydantic אוכפת את מבנה התוכנית, ה-Transpiler דטרמיניסטי ממיר כל תוכנית לטסט pytest + Playwright שטוח, ובני אדם מאשרים כל דבר שחשוב: כל תוכנית חדשה, כל עדכון של ה-skill וכל תיקון של טסט שנכשל.
+## Contents
 
-התוצאה: ה-AI מציע, הקוד אוכף, והאדם מחליט.
+1. [Why](#1-why)
+2. [How it works](#2-how-it-works)
+3. [Quick start (Windows)](#3-quick-start-windows)
+4. [Key concepts](#4-key-concepts)
+5. [Commands](#5-commands)
+6. [A 10-minute demo path](#6-a-10-minute-demo-path)
+7. [Real AI mode (OpenRouter)](#7-real-ai-mode-openrouter)
+8. [Design decisions and trade-offs](#8-design-decisions-and-trade-offs)
+9. [Scaling the catalog](#9-scaling-the-catalog)
+10. [Project layout](#10-project-layout)
+11. [Limitations and honesty](#11-limitations-and-honesty)
+12. [Troubleshooting](#12-troubleshooting)
 
-> **POC: נבנה כדי להוכיח ארכיטקטורה, לא כמוצר production.**
-> האפליקציה הנבדקת (`demo_app/`) היא חנות דמו קטנה שנבנתה במיוחד כדי להכיל מלכודות אוטומציה אמיתיות.
+## 1. Why
 
-## 2. הבעיה שהפרויקט פותר
+The Page Object Model (POM) exists to help humans maintain test code. When an AI writes and maintains the tests, the same design turns into a liability:
 
-Page Object Model (POM) נבנה כדי לעזור לבני אדם לתחזק קוד בדיקות. כשה-AI הוא זה שכותב ומתחזק את הבדיקות, אותם עקרונות הופכים לחיסרון:
+- **Context bloat.** To write one test, the AI has to read layers of page objects and base classes. The context grows, answers get worse, cost goes up.
+- **Blast radius.** A change to a shared page object touches dozens of tests. A wrong AI fix breaks many tests at once, and the diff doesn't show it.
+- **Free-form code can't be verified mechanically.** AI-written Python can do anything: add a `sleep`, bypass a check, use a brittle selector. You can't prove automatically that it is "safe".
+- **Silent false positives.** A test that clicks "Delete" and only checks that a "Deleted" toast appeared passes even when nothing was deleted. An AI produces these easily, and nobody notices.
 
-- **ניפוח הקשר (context bloat):** כדי לכתוב טסט בודד ה-AI צריך לקרוא שכבות של Page Objects ומחלקות בסיס. ה-context גדל, התשובות מתדלדלות, והעלות עולה.
-- **רדיוס פגיעה (blast radius):** שינוי ב-Page Object משותף נוגע בעשרות טסטים. תיקון שגוי של AI שובר הרבה בדיקות בבת אחת, ולא רואים את זה בתוך ה-diff.
-- **קוד חופשי שאי אפשר לבדוק מכנית:** קוד Python שנכתב על ידי AI יכול לעשות כל דבר: להוסיף `sleep`, לעקוף בדיקה או לגשת ל-selector שביר. אי אפשר להוכיח באופן אוטומטי שהוא "בטוח".
-- **טסטים שעוברים בלי לבדוק כלום (false positives שקטים):** טסט שלוחץ על "Delete" ובודק רק שהופיעה הודעה "נמחק" עובר גם כשהמחיקה לא קרתה בפועל. AI מייצר כאלה בקלות, ואף אחד לא שם לב.
+The design principles that follow:
 
-## 3. העקרונות
+- **Flat, WET tests instead of a POM.** Every test is a flat sequence of block calls. Duplication is cheap; hidden context is expensive.
+- **Constraints in code, not in prompts.** What is forbidden is blocked by the Pydantic schema, the transpiler's guard and the patch policy. Nobody asks the AI nicely.
+- **JSON is the single source of truth.** The generated `.py` files are throw-away build output in `.zeropom_cache/`. They are not in git, and no agent reads or edits them.
+- **A bounded context budget.** Every part of every LLM input is cut to a hard limit in code, with an overall cap of 16,000 characters (`MAX_INPUT_CHARS` in `agents/llm.py`).
+- **AI proposes, code enforces, a human decides.** Nothing enters `plans/` without human approval.
 
-- **טסטים שטוחים (WET) במקום POM:** כל טסט הוא רצף שטוח של קריאות ל-blocks. כפילות זולה; הקשרים נסתרים יקרים.
-- **אילוצים בקוד, לא הוראות ב-prompt:** מה שאסור, נחסם ב-Pydantic, ב-guard של ה-Transpiler ובמדיניות ה-patch, ולא מבקשים יפה מה-AI.
-- **תוכנית ה-JSON היא מקור האמת היחיד:** קבצי ה-`.py` שנוצרים הם bytecode זמני ב-`.zeropom_cache/`, לא נכנסים ל-git, ואף סוכן לא קורא או עורך אותם.
-- **תקציב הקשר מוגבל לכל קלט ל-LLM:** חיתוך קשיח בקוד לכל חלק בקלט, ותקרה כוללת של 16,000 תווים (`MAX_INPUT_CHARS` ב-`agents/llm.py`).
-- **AI מציע, הקוד אוכף, אדם מחליט:** שום תוכנית ושום תיקון לא נכנסים ל-`plans/` בלי אישור אנושי.
+## 2. How it works
 
-## 4. איך זה עובד: הזרימה
+The journey of one requirement, and the module behind each stage:
 
-המסע של דרישה אחת, ומה מממש כל שלב:
+1. **PRD** → `prd/zeropom_demo_prd.md`. The generator reads one requirement at a time (up to 4,000 characters). Module: `agents/generator_agent.py`.
+2. **STD** (test design document) → the LLM writes test cases per requirement into `std/REQ-*.md`. Module: `agents/generator_agent.py`.
+3. **Optional human edit of the STD.** `--std-only` stops after the STD; you edit it; `--from-std` generates plans from your edited file and never overwrites it.
+4. **JSON plan** → for each test case the LLM writes a plan, guided by `skills/generator_skill.md` and the action catalog (`engine/catalog.py`).
+5. **Schema, with retry** → `engine/schema.py` validates the plan. Errors are phrased as fix instructions and sent back to the LLM, up to 2 retries; after that the plan is auto-rejected (`auto_rejected`).
+6. **Mutation Check** → `engine/mutation_check.py` runs the plan's test against the healthy app and against deliberately broken versions of it (see [Mutation Check](#mutation-check)). A test that fails on the healthy app is auto-rejected (`fails_on_healthy`). A test that kills no known mutant (`no_known_mutant_killed`) is **not** rejected: it goes to a human with a warning.
+7. **Review Gate** → `agents/review_gate.py`. A human approves, edits or rejects (with a reason). Every decision is appended to `feedback/feedback.jsonl`. The preview shows only the STD case the plan was written for.
+8. **`plans/`** → only approved plans. This is the source of truth, and what goes into git.
+9. **Cache built at pytest start** → the `pytest_sessionstart` hook in `conftest.py` calls `engine/transpiler.py`, which wipes and rebuilds `.zeropom_cache/` from `plans/`, with a source map next to each test. One invalid plan stops the whole session.
+10. **Smart blocks** → each test requests fixtures from `conftest.py` and calls functions in `blocks/` (`ui_blocks`, `api_blocks`, `check_blocks`, `macro_blocks`). The demo app (`demo_app/server.py`) starts automatically inside the session.
+11. **Allure** → `blocks/telemetry.py` wraps every block in an Allure step with its arguments (passwords and tokens are masked). Results go to `allure-results/`.
+12. **Controlled self-healing** → on failure, `engine/failure_capture.py` stores a structured failure record, and `agents/healing_agent.py` classifies it, proposes a patch to the JSON, validates it, and asks a human `y/n`.
 
-1. **PRD:** `prd/zeropom_demo_prd.md`. ה-generator קורא דרישה אחת בכל פעם (עד 4,000 תווים). קוד: `agents/generator_agent.py`.
-2. **STD (מסמך בדיקות):** ה-LLM כותב לכל דרישה מקרי בדיקה ב-`std/REQ-*.md`. קוד: `agents/generator_agent.py`.
-3. **תוכנית JSON:** לכל מקרה בדיקה ה-LLM כותב plan, עם `skills/generator_skill.md` וקטלוג הפעולות כהקשר. קוד: `agents/generator_agent.py`, `engine/catalog.py`.
-4. **סכמה (+ retry):** `engine/schema.py` בודק את התוכנית. שגיאות מנוסחות כהוראות תיקון והן חוזרות ל-LLM, עד 2 ניסיונות חוזרים. אחרי זה התוכנית נדחית אוטומטית (`auto_rejected`).
-5. **Mutation Check:** תוכנית תקינה עוברת ל-`engine/mutation_check.py`: האם הטסט נכשל כשהפיצ'ר שבור בכוונה? טסט שנכשל על האפליקציה התקינה נדחה אוטומטית (`fails_on_healthy`). טסט שלא תופס אף mutant מוכר (`no_known_mutant_killed`) **לא** נדחה: הוא מועבר לאדם עם אזהרה.
-6. **Review Gate:** אדם מאשר, עורך או דוחה (עם סיבה). קוד: `agents/review_gate.py`. כל החלטה נכתבת ל-`feedback/feedback.jsonl`.
-7. **`plans/`:** רק תוכניות שאושרו. זה מקור האמת, וזה מה שנכנס ל-git.
-8. **ה-cache נבנה בתחילת pytest:** ה-hook `pytest_sessionstart` ב-`conftest.py` מפעיל את `engine/transpiler.py`, שמנקה ובונה מחדש את `.zeropom_cache/` מכל קובצי `plans/`. תוכנית פגומה עוצרת את כל הסשן.
-9. **ה-blocks רצים מול האפליקציה:** כל טסט מזמין fixtures מ-`conftest.py` וקורא לפונקציות ב-`blocks/` (`ui_blocks`, `api_blocks`, `check_blocks`, `macro_blocks`). האפליקציה (`demo_app/server.py`) עולה אוטומטית בתוך הסשן.
-10. **Allure:** `blocks/telemetry.py` עוטף כל block ב-step של Allure עם הארגומנטים (סיסמאות ו-tokens מוסתרים). התוצאות נכתבות ל-`allure-results/`.
-11. **כשל, ואז ריפוי מבוקר:** `engine/failure_capture.py` שומר רשומת כשל מובנית, ו-`agents/healing_agent.py` מסווג, מציע patch ל-JSON, בודק אותו ומבקש `y/n` מאדם.
+Outside the direct flow sits the **learning loop**: feedback records are collected, `agents/reflection_agent.py` proposes a new skill version, a human approves the diff, and `agents/metrics.py` measures the change.
 
-מחוץ לזרימה הישירה, **לולאת הלמידה:** רשומות ה-feedback נאספות, `agents/reflection_agent.py` מציע גרסה חדשה של ה-skill, אדם מאשר diff, ו-`agents/metrics.py` מודד את השיפור.
+## 3. Quick start (Windows)
 
-**זרימה בשלושה שלבים (סקירה אנושית של ה-STD לפני התוכניות):**
-
-1. `--std-only`: ה-LLM כותב את ה-STD ועוצר.
-2. עורכים ידנית את `std/REQ-*.md` (עד 4,000 תווים).
-3. `--from-std`: התוכניות נוצרות מה-STD שנערך, והקובץ שלכם לא נדרס.
-
-</div>
-
-```
-python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <scratch>\std --std-only
-# עריכת <scratch>\std\REQ-USERS-04.md
-python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <scratch>\std --candidates <scratch>\candidates --plans <scratch>\plans --feedback <scratch>\feedback.jsonl --from-std
-```
-
-<div dir="rtl">
-
-## 5. מבנה הפרויקט
-
-</div>
-
-```text
-ZeroPOM/
-├── README.md
-├── requirements.txt
-├── pytest.ini
-├── conftest.py
-├── .env                       [git-ignored]
-├── prd/                       zeropom_demo_prd.md
-├── std/                       REQ-*.md
-├── plans/                     <test_id>.json
-├── skills/                    generator_skill.md, history/
-├── feedback/                  feedback.jsonl
-├── engine/
-│   ├── catalog.py
-│   ├── schema.py
-│   ├── transpiler.py
-│   ├── mutation_check.py
-│   └── failure_capture.py
-├── agents/
-│   ├── llm.py
-│   ├── generator_agent.py
-│   ├── review_gate.py
-│   ├── reflection_agent.py
-│   ├── metrics.py
-│   ├── healing_agent.py
-│   └── mock_responses/
-├── blocks/
-│   ├── ui_blocks.py
-│   ├── api_blocks.py
-│   ├── check_blocks.py
-│   ├── macro_blocks.py
-│   └── telemetry.py
-├── demo_app/
-│   ├── server.py
-│   ├── mutants.py
-│   ├── ui_changes.py
-│   └── static/app.html
-├── demo/
-│   ├── run_round2.py
-│   ├── run_healing_demo.py
-│   ├── review_decisions_v1.json, review_decisions_v2.json
-│   ├── round2/
-│   ├── healing_run/
-│   └── _runs/                 [default demo output, git-ignored]
-├── tests_core/                test_*.py
-├── reports/                   catalog_gaps.md, healing_demo.md, metrics.md, mutation_report.md
-├── docs/                      architecture_he.png, architecture_en.png
-│
-├── .zeropom_cache/            [generated, git-ignored]
-├── candidates/                [generated, git-ignored]
-├── allure-results/            [generated, git-ignored]
-├── test-results/              [generated, git-ignored]
-├── .mutation_*/               [scratch, git-ignored, removed after each run]
-├── .healing_*/                [scratch, git-ignored, removed after each run]
-└── .venv/                     [git-ignored]
-```
-
-<div dir="rtl">
-
-| פריט | תפקיד |
-|---|---|
-| `conftest.py` | ה-fixtures היחידים של הפרויקט (שרת, דפדפן, מצב אפליקציה, `api`), בניית ה-cache בתחילת סשן, ולכידת כשלים |
-| `pytest.ini` | markers (`slow`, `generated`, ...), ו-`addopts`: Chromium, צילומי מסך וטרייסים בכשל, Allure, ו-`--basetemp=.pytest_tmp` (תיקיית temp בתוך הפרויקט) |
-| `prd/` | מסמך הדרישות של חנות הדמו (9 דרישות) |
-| `std/` | מסמכי הבדיקות (STD) שה-generator כתב, קובץ לכל דרישה |
-| `plans/` | **מקור האמת:** 17 תוכניות JSON מאושרות |
-| `skills/` | ה-skill הנוכחי של ה-generator (v2) וארכיון הגרסאות הקודמות |
-| `feedback/feedback.jsonl` | יומן החלטות append-only: מקור הנתונים ללמידה ולמדדים |
-| `engine/catalog.py` | קטלוג הפעולות, נבנה אוטומטית מהחתימות של ה-blocks |
-| `engine/schema.py` | סכמת Pydantic: מה מותר בתוכנית |
-| `engine/transpiler.py` | ממיר JSON לטסט pytest שטוח, כולל guard וקובץ source map |
-| `engine/mutation_check.py` | בודק אם טסט באמת מזהה באגים מכוונים |
-| `engine/failure_capture.py` | רשומת כשל מובנית לכל טסט שנכשל (קלט ל-healing) |
-| `agents/llm.py` | שער ה-LLM היחיד: backend של `mock` או `openrouter`, ותקציב הקשר |
-| `agents/generator_agent.py` | PRD ← STD ← תוכניות JSON (מועמדים) |
-| `agents/review_gate.py` | אישור, עריכה או דחייה אנושית ותיעוד ה-feedback |
-| `agents/reflection_agent.py` | מציע גרסה חדשה ל-skill, ומפיק דוח פערי קטלוג |
-| `agents/metrics.py` | מדדי למידה לכל גרסת skill |
-| `agents/healing_agent.py` | ריפוי מבוקר של טסטים שנכשלו |
-| `agents/mock_responses/` | תשובות LLM מתוסרטות למצב `mock` |
-| `blocks/` | פונקציות חכמות: 26 פעולות ב-4 namespaces |
-| `demo_app/` | חנות הדמו (FastAPI + דף יחיד), 9 באגים מכוונים (`mutants.py`) ושינוי UI מכוון (`ui_changes.py`) |
-| `demo/` | שני דמואים מתוסרטים והפלט שלהם (`round2/`, `healing_run/`) |
-| `tests_core/` | בדיקות היחידה והאינטגרציה של ה-framework עצמו |
-| `reports/` | דוחות שנוצרו: mutation, פערי קטלוג, מדדים, ריפוי |
-| `docs/` | תמונות הארכיטקטורה |
-| `.zeropom_cache/` | **נוצר:** הטסטים שנבנו מ-`plans/`, נבנה מחדש בכל סשן |
-| `candidates/` | **נוצר:** תוכניות שממתינות לאישור, ו-`rejected/` |
-| `allure-results/`, `test-results/` | **נוצר:** פלט Allure, וצילומי מסך וטרייסים של טסטים שנכשלו (`test-results/` מופיע אחרי הרצה כזו) |
-| `.mutation_*/`, `.healing_*/`, `.pytest_tmp/` | **נוצר:** תיקיות scratch זמניות. הראשונות נמחקות בסוף כל הרצה; `.pytest_tmp/` היא ה-basetemp של pytest (ב-`.gitignore`) |
-
-## 6. התקנה והרצה מהירה (Windows)
-
-נבדק על Windows 11, Python 3.14.2 (PowerShell). לא נבדק על מערכות אחרות.
-
-</div>
-
-יצירה והפעלה של venv:
+Verified on Windows 11, Python 3.14.2, PowerShell. Not verified on other systems.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-```
-
-התקנת התלויות:
-
-```powershell
 pip install -r requirements.txt
-```
-
-התקנת דפדפן Chromium עבור Playwright:
-
-```powershell
 python -m playwright install chromium
 ```
 
-הרצה מהירה:
+Quick run (skips the tests marked `slow`):
 
 ```powershell
 python -m pytest -m "not slow"
 ```
 
-הרצה מלאה:
+Full run:
 
 ```powershell
 python -m pytest
 ```
 
-<div dir="rtl">
-
-| הרצה | תוצאה צפויה | זמן |
+| Run | Expected result | Time |
 |---|---|---|
-| מהירה (`-m "not slow"`) | `469 passed, 17 deselected` | כ-51 שניות |
-| מלאה | `486 passed` | כ-3 דקות ו-12 שניות (192.5 שניות) |
+| Quick (`-m "not slow"`) | `494 passed, 24 deselected` | 105 s and 157 s in two runs |
+| Full | `518 passed` | about 610 s (10 min 10 s) |
 
-הנתונים נמדדו ב-**2026-11-17** על המחשב של המחבר. הזמנים תלויים בחומרה.
+Measured on **2026-12-12** on the author's machine, which was slower than during earlier measurements; times depend on hardware and load. The Hebrew README's older numbers (469 passed in 51 s, 486 passed in 192 s) predate the extra `slow` tests.
 
-- בסך הכול 17 מהטסטים הם טסטים שנוצרו מ-`plans/` (אחד לכל תוכנית), והשאר הם בדיקות של ה-framework ב-`tests_core/`. ההרצה המהירה מדלגת על 17 טסטים שמסומנים `slow`: אלה שמפעילים הרבה תהליכי דפדפן (בעיקר ה-mutation check האמיתי).
-- ה-hook בתחילת הסשן בונה מחדש את `.zeropom_cache/` מ-`plans/` בכל הרצה.
-- התוצאות נכתבות ל-`allure-results/`. הצגת דוח Allure דורשת את ה-Allure CLI, שאינו חלק מ-`requirements.txt` ולא הותקן או נבדק בסביבה הזו.
-- אם הפקודות של הסוכנים נכשלות עם `ModuleNotFoundError` (למשל `No module named 'allure'`), ה-venv לא מופעל בטרמינל הזה.
+Notes:
 
-## 7. מושגי מפתח
+- 17 of the tests are generated from `plans/` (one per plan). The rest are tests of the framework itself in `tests_core/`. The 24 `slow` tests are the ones that start many browser processes (mostly the real mutation check).
+- `--basetemp=.pytest_tmp` is set in `pytest.ini`, so pytest's temp folder lives inside the project (see [Troubleshooting](#12-troubleshooting)).
+- Results are written to `allure-results/`. Viewing an Allure report needs the Allure CLI, which is not in `requirements.txt` and which I did not install or test.
+- Always run tools as `python -m ...`. `pytest.exe` is blocked on the author's machine.
 
-### Plan JSON
+## 4. Key concepts
 
-תוכנית היא נתונים, לא קוד. זו תוכנית אמיתית מ-`plans/api_user_visible_in_table.json`:
+### JSON plans
 
-</div>
+A plan is data, not code. This is a real plan, `plans/api_user_visible_in_table.json`:
 
 ```json
 {
@@ -259,49 +140,44 @@ python -m pytest
 }
 ```
 
-<div dir="rtl">
+- **`step_id`** (`s1`, `s2`, ...) ties a failure, a diff and the source map together.
+- **`action`** is a name from the catalog, as `namespace.function`. An unknown name is rejected with a suggestion ("did you mean ...").
+- **`args`** are the block's arguments: plain values only (string, number, boolean, `null`), and **no selectors** (CSS, XPath, ...). Elements are located by visible text, label and accessible name.
+- **`save_as`** stores the step's return value in a variable. Allowed only on actions that return a value (marked `-> value` in the catalog).
+- **`{"var": "..."}`** refers to a variable saved by an **earlier** step. It must be the whole argument value: no templating, no string concatenation.
+- **`start`** is where the test begins. `logged_in` (default): the user is already logged in and cookies are accepted. `anonymous`: the login page with the cookie banner.
 
-- **`step_id`:** מזהה הצעד (`s1`, `s2`, ...). הוא הקשר בין הכשל, ה-diff וה-source map.
-- **`action`:** שם פעולה מהקטלוג בלבד, בצורה `namespace.function`. שם שלא בקטלוג נדחה, עם הצעה ("did you mean ...").
-- **`args`:** הארגומנטים של ה-block. ערכים פשוטים בלבד (מחרוזת, מספר, בוליאני, `null`), ובלי selectors (CSS, XPath וכו'): מאתרים אלמנטים לפי טקסט נראה, label ושם נגיש.
-- **`save_as`:** שומר את הערך שהצעד החזיר במשתנה. מותר רק בפעולה שמחזירה ערך (בקטלוג מסומנת `-> value`).
-- **`{"var": "..."}`:** הפניה למשתנה שנשמר בצעד **מוקדם יותר**. חייב להיות הערך השלם של הארגומנט, בלי templating וחיבור מחרוזות.
-- **`start`:** מאיפה הטסט מתחיל. `logged_in` (ברירת מחדל): המשתמש כבר מחובר והעוגיות אושרו. `anonymous`: דף התחברות עם באנר העוגיות.
+The schema also requires at least one assertion (`ui.expect_*` or `check.*`) and allows at most 40 steps.
 
-עוד כללים שהסכמה אוכפת: בתוכנית חייב להיות לפחות assertion אחד (`ui.expect_*` או `check.*`), ועד 40 צעדים.
+### The catalog and smart blocks
 
-### קטלוג ו-blocks
+The blocks are split into 4 namespaces, **26 actions** in total (as of 2026-12-12):
 
-ה-blocks מחולקים ל-4 namespaces, **26 פעולות** בסך הכול (נכון ל-2026-11-17):
-
-| Namespace | פעולות | תפקיד |
+| Namespace | Actions | Role |
 |---|---|---|
-| `ui` | 12 | פעולות דפדפן אטומיות ו-assertions (`smart_click`, `smart_fill`, `expect_visible`, ...) |
-| `api` | 7 | קריאות API (`create_user`, `get_cart`, `clear_cart`, ...) |
-| `check` | 4 | השוואות (`equal`, `contains`, `matches`, `field_equals`) |
-| `macro` | 3 | תהליכים עסקיים שבנויים מ-blocks אטומיים (`login_via_ui`, ...). שכבה אחת בלבד: macro לא קורא ל-macro אחר |
+| `ui` | 12 | Atomic browser actions and assertions (`smart_click`, `smart_fill`, `expect_visible`, ...) |
+| `api` | 7 | API calls (`create_user`, `get_cart`, `clear_cart`, ...) |
+| `check` | 4 | Comparisons (`equal`, `contains`, `matches`, `field_equals`) |
+| `macro` | 3 | Business flows built from atomic blocks (`login_via_ui`, ...). One level only: a macro never calls another macro |
 
-הדפסת הקטלוג (זה גם הטקסט ש-ה-LLM מקבל):
-
-</div>
+The catalog is built automatically from the blocks' signatures, and it is exactly the text the LLM receives:
 
 ```powershell
 python -c "from engine.catalog import catalog_text; print(catalog_text())"
 ```
 
-<div dir="rtl">
+A **smart block** handles the common UI traps itself, so the AI doesn't need to know about them. The demo app contains six such traps, each marked with a comment in `demo_app/static/app.html`:
 
-**"Smart block"** פירושו block שמטפל בעצמו במלכודות הנפוצות, כך שה-AI לא צריך לדעת עליהן:
+1. **A cookie banner that blocks clicks.** `ui.smart_click` detects that an overlay intercepts the click, finds a known close button inside it (`Accept`, `OK`, `Close`, ...), clicks it, and retries once.
+2. **Identical "Add to cart" buttons (strict mode).** When more than one element matches, the block fails with an actionable message (`pass within=<text next to the one you want>`) instead of clicking the first one.
+3. **An asynchronous table with unordered rows and icon buttons.** `ui.click_in_table_row` and `ui.read_table_cell` work by row text. `ui.expect_table_row` with `present: false` additionally requires **another data row** in the same snapshot: an empty table that is still loading does not count as "the row disappeared".
+4. **A hover-only menu.** `ui.hover`, then `ui.smart_click` on the menu item.
+5. **A "Create" button disabled until fields are filled.** `ui.smart_fill` fills by label, so the button state follows naturally.
+6. **A transient toast.** `ui.expect_toast` waits for a status message containing the text.
 
-- **Overlays:** `ui.smart_click` מזהה כשכיסוי (כמו באנר עוגיות) חוסם את הלחיצה, מחפש בתוכו כפתור סגירה מוכר (`Accept`, `OK`, `Close`, ...) ולוחץ עליו, ואז מנסה שוב פעם אחת.
-- **Strict mode:** כשיותר מאלמנט אחד תואם, ה-block נכשל עם הודעה שמסבירה מה לעשות ("pass `within=<text next to the one you want>`") במקום ללחוץ על הראשון. ככה לא לוחצים בטעות על "Add to cart" של מוצר אחר.
-- **טבלאות אסינכרוניות:** `ui.expect_table_row` עם `present: false` דורש שבאותו snapshot יוצג גם **שורת נתונים אחרת**. טבלה ריקה שעדיין נטענת לא נחשבת כ"השורה נעלמה".
+### Transpiler, cache and source map
 
-### Transpiler, cache ו-source map
-
-ה-Transpiler דטרמיניסטי: אותה תוכנית תמיד מניבה בדיוק אותו קוד (בלי AI, בלי זמנים, בלי רנדומליות). ערכי המשתמש נכנסים לקוד רק דרך `repr()`, וה-guard (בדיקת AST) דוחה כל פלט שאינו קריאות ל-blocks. זה הקובץ שנוצר מהתוכנית שלמעלה (`.zeropom_cache/test_api_user_visible_in_table.py`):
-
-</div>
+The transpiler is deterministic: the same plan always yields exactly the same code (no AI, no timestamps, no randomness). User values enter the code only through `repr()`, and an AST guard rejects any output that is not a call to a block. This is what the plan above becomes (`.zeropom_cache/test_api_user_visible_in_table.py`):
 
 ```python
 # AUTO-GENERATED BY ZEROPOM. DO NOT EDIT THIS FILE. CHANGES WILL BE OVERWRITTEN.
@@ -326,12 +202,8 @@ def test_api_user_visible_in_table(logged_in_page, api):
     check_blocks.equal(actual=shown_id, expected=user_id)
 ```
 
-<div dir="rtl">
-
-- **ה-session hook:** `pytest_sessionstart` ב-`conftest.py` מנקה את `.zeropom_cache/` ובונה אותו מחדש מ-`plans/`. תוכנית פסולה עוצרת את הסשן עם שגיאה שמציינת את שם הקובץ ואת השורות הבעייתיות: אף תוכנית לא מדולגת בשקט.
-- **ה-`.map.json`:** ליד כל טסט נוצר `test_<id>.map.json` שממפה מספר שורה בקובץ שנוצר ל-`step_id` ול-action. כך מזהים באיזה צעד נכשל טסט בלי לקרוא את קובץ ה-`.py` כטקסט:
-
-</div>
+- **The cache is ephemeral.** `.zeropom_cache/` is git-ignored and rebuilt from `plans/` at the start of every pytest session. An invalid plan stops the session with an error naming the file and the offending lines; no plan is silently skipped.
+- **The source map.** Next to each test, the transpiler writes `test_<id>.map.json`, mapping a line in the generated file to a `step_id` and action. That is how a failure is traced to a plan step without anyone reading the `.py`:
 
 ```json
 {
@@ -344,172 +216,135 @@ def test_api_user_visible_in_table(logged_in_page, api):
 }
 ```
 
-<div dir="rtl">
-
-(הקובץ האמיתי מכיל את כל ארבעת הצעדים. כאן קוצר לצורך הקריאות.)
+(The real file has all four steps; this is shortened.)
 
 ### Mutation Check
 
-השאלה: האם הטסט היה מזהה אם הפיצ'ר ששייך לדרישה שלו היה שבור? הטסט רץ פעם אחת על האפליקציה התקינה, ופעם אחת לכל **mutant רלוונטי**: באג מכוון ב-`demo_app/mutants.py` שמופיע בו מזהה הדרישה של הטסט (למשל `delete_user_noop` למחיקת משתמש). יש 9 mutants, וכל אחד מהם מוגדר לדרישות שהוא באמת שובר: לרוב **1 ל-2 mutants לדרישה**, ול-`REQ-NAV-01` אין אף אחד.
+The question: *would this test notice if the feature behind its requirement were broken?* The test runs once against the healthy app and once per **relevant mutant**: a deliberate bug in `demo_app/mutants.py` that lists the test's requirement ID (for example `delete_user_noop` for deleting a user). There are 9 mutants, and each is declared only for requirements it really breaks: usually **1 or 2 mutants per requirement**, and `REQ-NAV-01` has none.
 
-Mutant **נהרג** כשהטסט נכשל מולו, ו**שורד** כשהטסט עדיין עובר.
+A mutant is **killed** when the test fails against it, and **survives** when the test still passes.
 
-| Verdict | משמעות | מה קורה |
+| Verdict | Meaning | What happens |
 |---|---|---|
-| `strong` | כל ה-mutants הרלוונטיים נהרגו | תקין |
-| `weak` | חלקם שרדו | מועבר לבדיקה אנושית עם אזהרה |
-| `no_known_mutant_killed` | אף mutant מוכר לא נהרג | **מועבר לבדיקה אנושית** עם אזהרה בולטת (ראו למטה) |
-| `fails_on_healthy` | נכשל גם על האפליקציה התקינה | נדחה אוטומטית |
-| `not_measurable` | אין mutant לדרישה הזו | לא נחשב בשיעור ההריגה |
+| `strong` | All relevant mutants were killed | Fine |
+| `weak` | Some survived | Goes to human review with a warning |
+| `no_known_mutant_killed` | No known mutant was killed | **Goes to human review** with a prominent warning (below) |
+| `fails_on_healthy` | Fails on the healthy app too | Auto-rejected |
+| `not_measurable` | No mutant exists for this requirement | Excluded from the kill rate |
 
-**`no_known_mutant_killed` אינו "טסט חסר ערך".** ה-verdict יחסי ל-mutants שנטענו, ולא הוכחה שהטסט מיותר: הוא יכול לשמור על סיכון שאף mutant לא מדמה. דוגמה אמיתית: מקרה STD "חיפוש `@` מציג את כל המשתמשים" שומר על סיכון של חיפוש שנשבר בתווים מיוחדים, אבל ה-mutant היחיד ל-`REQ-USERS-04` היה אז `search_ignored` (החיפוש לא מסנן), ו"כל המשתמשים מוצגים" הוא גם מה שפילטר שהתעלמו ממנו מציג. לכן ה-generator מכניס טסט כזה ל-`candidates/` יחד עם תוצאת הבדיקה (כמו `weak`), ורק `fails_on_healthy` נדחה אוטומטית. ב-Review Gate ה-preview פותח באזהרה:
+**`no_known_mutant_killed` does not mean "worthless test".** The verdict is relative to the mutants we planted; the test may guard a risk none of them simulates. A real example: the STD case "searching `@` shows all users" guards against a search that breaks on special characters, but back then the only mutant for `REQ-USERS-04` was `search_ignored` (the filter does nothing), and "all users are shown" is also what an ignored filter shows. So the generator stages such a test in `candidates/` together with its verdict, and only `fails_on_healthy` is auto-rejected. In the Review Gate the preview opens with:
 
 ```text
 WARNING: this test kills none of the known mutants for REQ-USERS-04. Approve only if it guards a different risk; say which in the note.
 ```
 
-אישור (או עריכה) של תוכנית כזו **מחייב הערה** שאומרת איזה סיכון אחר היא שומרת עליו (ללא הערה: מבקשים שוב, ובמצב `--decisions` ההחלטה נכשלת), ורשומת ה-feedback שומרת את ה-verdict. רשומות ישנות שכתובות בהן `empty_test` נקראות כ-`no_known_mutant_killed` בעת הטעינה; היומן עצמו (append-only) לא נכתב מחדש. ה-preview מציג רק את מקרה ה-STD של התוכנית (לפי `test_case_id`), ואת כל ה-STD של הדרישה כשאין `test_case_id` או שהוא לא נמצא.
+Approving or editing such a plan **requires a note** saying which other risk it guards (no note: the gate asks again; with `--decisions` the decision fails). The feedback record stores the verdict. Old records that say `empty_test` are read as `no_known_mutant_killed` on load; the append-only log is never rewritten.
 
-ה-mutant `search_special_chars_break` (`REQ-USERS-04`) נוסף בדיוק בשביל המקרה הזה: חיפוש עם תו שאינו אות או ספרה (`@`, `.`, `-`) מציג **אפס שורות**, כאילו הפילטר קרס. טסט שמקליד רק `@` וצופה בשלוש השורות הורג אותו אבל לא את `search_ignored` (`weak`, 1 מתוך 2); טסט שמצמצם קודם (`Alice`) ורק אחר כך מקליד `@` הורג את שניהם (`strong`).
+The `search_special_chars_break` mutant (`REQ-USERS-04`) was added for exactly this case: a search term containing a character that is not a letter or digit (`@`, `.`, `-`) shows **zero rows**, as if the filter crashed. A test that types only `@` and expects three rows kills it, but not `search_ignored` (`weak`, 1 of 2). A test that first narrows to `Alice` and then types `@` kills both (`strong`).
 
-על כל mutant ששרד מודפסת **אזהרת ניצול**, בנוסח: `Survived cart_total_wrong: this test would still pass if the cart total was off by 1.00.` האזהרות הן ממצאים על חבילת הבדיקות שלנו, ומדווחות ב-`reports/mutation_report.md`, לא מוסתרות.
+For every survivor, a **survivor warning** is printed, for example: `Survived cart_total_wrong: this test would still pass if the cart total was off by 1.00.` These are findings about our own suite and are reported in `reports/mutation_report.md`, not hidden.
 
-הריצה על כל 17 התוכניות (נמדד ב-2026-11-22, אחרי הוספת `search_special_chars_break`): **16 מתוך 18 הריגות (89%)**, 12 טסטים `strong`, 2 `weak` ו-3 `not_measurable`, כ-170 שניות. שני ה-`weak` הם תוכניות החיפוש `search_users_by_name_filters_table` ו-`search_users_clear_restores_rows`: הן מקלידות רק מילים רגילות, ולכן `search_special_chars_break` שורד אצלן. (לפני ה-mutant החדש: 15 מתוך 15, כולן `strong`.) התוצאה זהה לדוח המצורף ב-[`reports/mutation_report.md`](reports/mutation_report.md). על משמעות המספר ראו את סעיף 12.
+Result of the full run over all 17 plans (measured 2026-12-12, about 190 s): **16 of 18 mutants killed (89%)**, with 12 tests `strong`, 2 `weak` and 3 `not_measurable`. The two `weak` tests are `search_users_by_name_filters_table` and `search_users_clear_restores_rows`: they type only ordinary words, so `search_special_chars_break` survives them. See [`reports/mutation_report.md`](reports/mutation_report.md), and [Limitations](#11-limitations-and-honesty) for what the number means.
 
-### Human Feedback Loop
+### The human feedback loop
 
-המטרה: שה-generator יטעה פחות ככל שהאנשים מתקנים אותו, בלי לאמן מודל.
+The goal: the generator makes fewer mistakes as people correct it, without training a model.
 
-- **רשומות feedback:** כל החלטה בבדיקה אנושית, כל דחייה אוטומטית וכל טיפול ב-healing הופכים לשורה ב-`feedback/feedback.jsonl` (append-only). בכל שורה: התוכנית שנוצרה, התוכנית שאושרה (אם נערכה), diff, קטגוריה מרשימה סגורה (`wrong_block`, `missing_assertion`, `wrong_locator`, ...), הערה, גרסת ה-skill ותוצאת ה-mutation check.
-- **Reflection agent:** `agents/reflection_agent.py` קורא את הרשומות של גרסת ה-skill הנוכחית, בונה מהן סיכום מוגבל (עד 6,000 תווים), וה-LLM מציע את הגרסה הבאה של ה-skill. הצעה שחורגת מהתקרות (150 שורות, 8,000 תווים, 5 דוגמאות) מקבלת retry אחד, ואז נעצרת. אדם רואה diff ומאשר (`y/n`); רק אז הגרסה הישנה עוברת ל-`skills/history/` והחדשה נכתבת.
-- **פערי קטלוג (catalog gaps) לעומת עדכוני skill:** כשה-AI ניסה פעולה שלא קיימת (למשל `macro.clear_cart`), זו לא בעיה של ה-skill אלא **משימת הנדסה**: חסר block. פערים כאלה מזוהים בלי LLM, נכתבים ל-`reports/catalog_gaps.md`, ולא נשלחים לעדכון ה-skill. הדוח הנוכחי: פער אחד (`clear_cart`), נסגר על ידי `api.clear_cart`.
-- **גרסאות skill:** `skills/generator_skill.md` הוא הנוכחי (`skill_version: 2`), והקודמים ב-`skills/history/`. כל רשומת feedback שומרת באיזו גרסה נוצרה.
-- **מדדים:** `agents/metrics.py` מחשב לכל גרסה את מספר התוכניות שנבדקו, אחוז האישור בלי עריכה (first-pass approval), מספר צעדים שנערכו, דחיות ושיעור ההריגה. הפלט ב-`reports/metrics.md`.
-- **נתוני העדפה:** כשתוכנית נערכת, הרשומה שומרת גם את `generated_plan` וגם את `approved_plan`. זהו זוג העדפה (preference pair) שאפשר בעתיד להשתמש בו ל-RLHF או DPO. בפרויקט עצמו אין אימון מודל.
+- **Feedback records.** Every human review decision, every auto-rejection and every healing outcome becomes one line in `feedback/feedback.jsonl` (append-only): the generated plan, the approved plan (if edited), a diff, a category from a closed list (`wrong_block`, `missing_assertion`, `wrong_locator`, ...), a note, the skill version, and the mutation verdict.
+- **Reflection.** `agents/reflection_agent.py` reads the records of the current skill version, builds a bounded summary (up to 6,000 characters), and the LLM proposes the next version of the skill. A proposal that exceeds the caps (150 lines, 8,000 characters, 5 examples) gets one retry, then stops. A human sees a diff and approves (`y/n`); only then is the old version moved to `skills/history/` and the new one written.
+- **Skill versions.** `skills/generator_skill.md` is current (`skill_version: 2`); earlier versions are in `skills/history/`. Every feedback record stores the version that produced the plan.
+- **Catalog gaps.** When the AI tried an action that doesn't exist (say `macro.clear_cart`), that is not a skill problem but an **engineering task**: a block is missing. Such gaps are found without an LLM, written to `reports/catalog_gaps.md`, and not sent to the skill update. The current report has one gap (`clear_cart`), closed by `api.clear_cart`.
+- **Metrics.** `agents/metrics.py` computes per skill version: plans reviewed, first-pass approval (approved without edits), edited steps, rejections and kill rate. Output: `reports/metrics.md`.
+- **Preference data.** When a plan is edited, the record keeps both `generated_plan` and `approved_plan`: a preference pair that could feed RLHF or DPO later. The project itself trains nothing.
 
-### Controlled Self-Healing
+### Controlled self-healing
 
-כשטסט מ-`plans/` נכשל, `agents/healing_agent.py` מנסה לתקן **רק את התוכנית (JSON)**, בשרשרת של בדיקות, ובסוף האדם מחליט.
+When a test from `plans/` fails, `agents/healing_agent.py` tries to fix **only the plan (JSON)**, through a chain of checks, and a human decides at the end.
 
-1. **לכידת כשל:** כשמוגדר `ZEROPOM_CAPTURE_FAILURES=<dir>`, `conftest.py` שומר רשומה מובנית לכל כשל: הצעד (`step_id` דרך ה-`.map.json`), ה-action, השגיאה, ה-locators שהיו בשימוש, ו-ARIA snapshot של הדף (בגודל מוגבל).
-2. **Pre-checks, בלי LLM:** כשל מחוץ לצעד של תוכנית (setup, fixture, teardown) מסווג `not_healable`. טסט שעובר כשמריצים אותו שוב סווג `flaky`. בשני המקרים אין patch.
-3. **סיווג:** ה-LLM מסווג ל-`ui_change` (ה-UI השתנה והטסט מיושן), `product_bug` (האפליקציה שבורה והטסט צודק), `locator_in_macro` (ה-locator המיושן נמצא בתוך macro), או `unknown`. רק ל-`ui_change` מותר patch.
-4. **מדיניות ה-patch (קוד טהור, רצה לפני שמריצים משהו).** ה-patch **לעולם לא** יכול: להוסיף, להסיר או לסדר מחדש צעדים; לשנות metadata של התוכנית (`test_id`, `requirement_id`, `start`, ...); לשנות כל צעד `check.*`; להפוך את `present` ב-`ui.expect_table_row`; להחליף action של assertion; להגדיר `force: true`. שינוי בארגומנט של `ui.expect_*` מותר, אך מסומן ב-`ASSERTION CHANGE`. מה שנפסל נרשם כ-`unsafe_patch` (דחייה אוטומטית, בלי שאלה לאדם).
-5. **Validation לפני ה-`y/n`:** הסכמה תקינה, ה-guard עובר, **הטסט המתוקן עובר** בתנאים שבהם נכשל, וגם ה-mutation verdict שלו **לא גרוע** מזה של התוכנית המקורית על האפליקציה התקינה. ככה לא מקבלים patch שפשוט "מרגיע" את הטסט.
-6. **אישור אנושי:** האדם רואה את ה-diff, את השינויים ב-assertions ואת תוצאות הבדיקות, וענה `UI changed. Approve fix? (y/n)`. אישור כותב **רק** את `plans/<test_id>.json`.
-7. **דוחות ומשימות:** `product_bug` מייצר דוח באג (`<test_id>_bug_report.md`) בלי שינוי בתוכנית, ו-`locator_in_macro` מייצר משימה למהנדס (`<test_id>_engineer_task.md`): תיקון אחד ב-macro מרפא את כל הטסטים שמשתמשים בו. דוגמה: [`demo/healing_run/reports/healing/delete_user_confirmation_bug_report.md`](demo/healing_run/reports/healing/delete_user_confirmation_bug_report.md).
+1. **Failure capture.** With `ZEROPOM_CAPTURE_FAILURES=<dir>` set, `conftest.py` stores a structured record per failure: the step (`step_id`, via the `.map.json`), its action, the error, the locators in use, and a size-bounded ARIA snapshot of the page.
+2. **Pre-checks, no LLM.** A failure outside a plan step (setup, fixture, teardown) is `not_healable`. A test that passes when re-run is `flaky`. Neither gets a patch.
+3. **Classification.** The LLM classifies the failure as `ui_change` (the UI changed, the test is stale), `product_bug` (the app is broken and the test is right), `locator_in_macro` (the stale locator lives inside a macro), or `unknown`. Only `ui_change` may be patched.
+4. **Patch policy (pure code, runs before anything is executed).** A patch can **never**: add, remove or reorder steps; change plan metadata (`test_id`, `requirement_id`, `start`, ...); change any `check.*` step; flip `present` in `ui.expect_table_row`; swap an assertion's action; set `force: true`. Changing an argument of a `ui.expect_*` step is allowed but flagged `ASSERTION CHANGE`. A rejected patch is recorded as `unsafe_patch` (auto-rejected, no human asked).
+5. **Validation before the `y/n`.** The schema passes, the guard passes, **the patched test passes** under the conditions where it failed, and its mutation verdict is **no worse** than the original's on the healthy app. A patch that merely calms the test down is caught here.
+6. **Human approval.** The human sees the diff, any assertion changes and the validation results, and answers `UI changed. Approve fix? (y/n)`. Approval writes **only** `plans/<test_id>.json`.
+7. **Reports and tasks.** A `product_bug` produces a bug report (`<test_id>_bug_report.md`) and leaves the plan untouched. A `locator_in_macro` produces an engineer task (`<test_id>_engineer_task.md`): one fix in the macro heals every test that uses it. Example: [`demo/healing_run/reports/healing/delete_user_confirmation_bug_report.md`](demo/healing_run/reports/healing/delete_user_confirmation_bug_report.md).
 
-כל טיפול נרשם גם ל-feedback (עם `"source": "healing"`).
+Every healing outcome is also logged to the feedback file (`"source": "healing"`).
 
-## איך הקטלוג גדל
+## 5. Commands
 
-**היום.** 26 פעולות, והקטלוג המלא נכנס בתקציב ההקשר של ה-prompt. בדיקה אוכפת שיהיו **פחות מ-50 פעולות** ו-**לכל היותר 4,000 תווים**.
+All commands start with `python -m`, with the venv active. Every agent command below runs with `ZEROPOM_LLM=mock` (the default in `.env`). Every agent prints the backend line first, to stdout.
 
-**מסלול ההרחבה המתוכנן: Catalog Slicing (tool retrieval).** *לא ממומש*, כי עוד אין בו צורך (YAGNI). הרעיון:
+`<dir>` stands for a scratch folder. Always point the generator at scratch folders in mock mode, so you don't mix demo output into the real `std/`, `plans/` and `feedback/`.
 
-- ה-Generator מקבל רק **פרוסה רלוונטית** של הקטלוג: קודם לפי תחום הדרישה / תגיות namespace, ואחר כך לפי דמיון בין טקסט הדרישה לתיאורי ה-blocks (top-k), ובנוסף **ליבה קבועה**: `ui.open_page`, `ui.smart_click`, `ui.smart_fill`, `ui.expect_visible` ו-`check.*`.
-- הסכמה ממשיכה לאמת מול **הרישום המלא**, לא מול הפרוסה.
-- תקרת 4,000 התווים חלה על **הפרוסה**.
-- "unknown action" גורם ל-retry אחד עם פרוסה רחבה יותר.
-- דוחות פערי קטלוג מבחינים בין "חסר בקטלוג" לבין "לא היה בפרוסה".
-- **הטריגר למימוש:** כשל בבדיקת תקציב הקטלוג.
-
-**חלופה שנשקלה ונדחתה: Enum DSL** (`action` × `target` × `condition`, עם ניתוב ב-`getattr`). הסיבות:
-
-- הקטלוג כבר חסום.
-- צירופים תקפים דלילים, ולכן ההזיה רק עוברת משמות לצירופים.
-- Enums לא מבטאים blocks עם פרמטרים (שורות טבלה, API, macros, `field_equals`).
-- הניתוב כבר חיפוש במילון ב-O(1).
-- `getattr` על מחרוזת שנבנתה ב-AI הוא סיכון אבטחה.
-
-## 8. הפקודות
-
-כל הפקודות מתחילות ב-`python -m`, כשה-venv מופעל. בכל הפקודות של הסוכנים מוגדר `ZEROPOM_LLM=mock` (ב-`.env` זו ברירת המחדל). כל סוכן מדפיס בהתחלה את שורת ה-backend, ל-stdout.
-
-| פקודה | מה היא עושה | מתי להשתמש |
+| Command | What it does | When to use it |
 |---|---|---|
-| `python -m engine.transpiler --check` | בודק שכל התוכניות ב-`plans/` תקינות, מתורגמות ועוברות את ה-guard, בלי לכתוב כלום. מסתיים בשורה `All plans valid: 17 plan(s)` | אחרי עריכת תוכנית ידנית, ובכל CI |
-| `python -m engine.transpiler` | בונה מחדש את `.zeropom_cache/` (בלי להריץ טסטים) | כדי לראות את הקוד שנוצר מבלי להריץ pytest |
-| `python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --candidates <dir>\candidates --plans <dir>\plans --feedback <dir>\feedback.jsonl` | PRD ← STD ← תוכניות מועמדות, עם mutation check. הדגלים `--std-dir`, `--candidates`, `--plans`, `--feedback` מפנים לתיקיות scratch כדי לא לגעת בתיקיות האמיתיות. `--skip-mutation` מדלג על ה-mutation check | יצירת תוכניות חדשות לדרישה. **במצב mock תמיד עם תיקיות scratch** |
-| `python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --std-only` | כותב רק את קובצי ה-STD (`<std-dir>\REQ-*.md`) ועוצר: בלי plans, מועמדים, mutation check או feedback. מדפיס רמז לשלב הבא | כשרוצים לסקור ולערוך את ה-STD לפני יצירת התוכניות. **לא ניתן לשלב עם `--from-std`** |
-| `python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --candidates <dir>\candidates --plans <dir>\plans --feedback <dir>\feedback.jsonl --from-std` | מדלג על יצירת ה-STD וקורא את הקובץ הקיים (אחרי עריכה אנושית), ומייצר ממנו תוכניות בזרימה הרגילה. קובץ חסר, או קובץ מעל 4,000 תווים, נכשלים עם הודעה ברורה. הקובץ לא נדרס לעולם | אחרי `--std-only` ועריכת ה-STD |
-| `python -m agents.review_gate` | סקירה אינטראקטיבית של המועמדים: `[a]pprove / [e]dit / [r]eject / [s]kip / [q]uit` | אחרי שה-generator הכין מועמדים |
-| `python -m agents.review_gate --decisions demo\review_decisions_v1.json` | מיישם קובץ החלטות (רשימת `{test_id, decision, category, note}`) בלי לשאול | דמואים ובדיקות. **לא אינטראקטיבי** |
-| `python -m agents.reflection_agent --reject` | מציג את ה-diff בין ה-skill הנוכחי להצעה, ולא כותב כלום. `--approve` מיישם, וללא דגל נשאל `y/n`. תמיד כותב את `catalog_gaps.md` ל-`--reports` | כשיש מספיק feedback ורוצים לראות מה ה-skill הבא יכול להיות |
-| `python -m agents.metrics` | מחשב מדדי למידה לכל גרסת skill וכותב ל-`reports/metrics.md` (`--out` לשינוי היעד) | אחרי סבב review |
-| `python -m engine.mutation_check --only delete_user_from_table --report <path>` | mutation check לטסטים שנבחרו (בלי `--only`: לכולם), ודוח Markdown ב-`--report`. ברירת מחדל: `reports/mutation_report.md` | לבדוק עוצמה של טסטים קיימים |
-| `python -m agents.healing_agent --only <test_id> --plans <dir> --feedback <file> --reports <dir>` | מריץ טסטים, מזהה כשלים, מציע ומאמת patch, ושואל `y/n`. `--approve` או `--reject` מדלגים על השאלה | כשטסט נכשל אחרי שינוי באפליקציה |
-| `python -m demo.run_round2` | דמו מתוסרט של סבב למידה שני: reflection, יצירה, review ומדדים (כ-34 שניות) | להציג את הלולאה. כותב ל-`demo/_runs/round2/` (מחוץ ל-git). `--update-committed` מרענן את `demo/round2/` ו-`reports/metrics.md` |
-| `python -m demo.run_healing_demo` | דמו מתוסרט של 3 תרחישי ריפוי (כ-4 דקות) | להציג את הריפוי המבוקר. כותב ל-`demo/_runs/healing/` (מחוץ ל-git). `--update-committed` מרענן את `demo/healing_run/` ואת `reports/healing_demo.md` |
+| `python -m engine.transpiler --check` | Verifies every plan in `plans/` validates, transpiles and passes the guard, writing nothing. Ends with `All plans valid: 17 plan(s)` | After editing a plan by hand, and in any CI |
+| `python -m engine.transpiler` | Rebuilds `.zeropom_cache/` without running tests | To look at the generated code without running pytest |
+| `python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --candidates <dir>\candidates --plans <dir>\plans --feedback <dir>\feedback.jsonl` | PRD → STD → candidate plans, with a mutation check. `--skip-mutation` skips the check | Generating plans for a requirement |
+| `... agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --std-only` | Writes only the STD files and stops: no plans, candidates, mutation check or feedback. Prints a hint for the next step. Cannot be combined with `--from-std` | When you want to review and edit the STD before plans are generated |
+| `... agents.generator_agent ... --std-dir <dir>\std --candidates <dir>\candidates --plans <dir>\plans --feedback <dir>\feedback.jsonl --from-std` | Skips STD generation, reads the existing (human-edited) STD, and generates plans through the normal flow. A missing file, or one over 4,000 characters, fails with a clear message. The file is never overwritten | After `--std-only` and your edit |
+| `python -m agents.review_gate` | Interactive review of the candidates: `[a]pprove / [e]dit / [r]eject / [s]kip / [q]uit` | After the generator staged candidates |
+| `python -m agents.review_gate --decisions demo\review_decisions_v1.json` | Applies a decisions file (a list of `{test_id, decision, category, note}`) without asking | Demos and tests. **Non-interactive** |
+| `python -m agents.reflection_agent --reject` | Shows the diff between the current skill and the proposal, writes nothing. `--approve` applies it; with neither flag it asks `y/n`. Always writes `catalog_gaps.md` to `--reports` | When there is enough feedback and you want to see what the next skill could be |
+| `python -m agents.metrics` | Computes learning metrics per skill version and writes `reports/metrics.md` (`--out` changes the target) | After a review round |
+| `python -m engine.mutation_check --only delete_user_from_table --report <path>` | Mutation check for the chosen tests (no `--only`: all of them), with a Markdown report at `--report` (default `reports/mutation_report.md`) | To check the strength of existing tests |
+| `python -m agents.healing_agent --only <test_id> --plans <dir> --feedback <file> --reports <dir>` | Runs tests, finds failures, proposes and validates a patch, asks `y/n`. `--approve` or `--reject` skip the question | When a test fails after a change in the app |
+| `python -m demo.run_round2` | Scripted demo of a second learning round: reflection, generation, review, metrics (about 40 s) | To show the learning loop. Writes to `demo/_runs/round2/` (git-ignored). `--update-committed` refreshes `demo/round2/` and `reports/metrics.md` |
+| `python -m demo.run_healing_demo` | Scripted demo of 3 healing scenarios (about 4.5 minutes) | To show controlled healing. Writes to `demo/_runs/healing/` (git-ignored). `--update-committed` refreshes `demo/healing_run/` and `reports/healing_demo.md` |
 
-הערות:
+The three-step flow, with human review of the STD before plans exist:
 
-- כל פקודה בטבלה הורצה בפועל ב-2026-11-17 וגם נבדק ה-`--help` שלה. הנתיבים **האינטראקטיביים** (השאלות `[a]pprove/...` ו-`y/n` בלי `--decisions`, `--approve` או `--reject`) נבדקים ב-unit tests עם קלט מדומה; לא הרצתי אותם ידנית בטרמינל.
-- הדמואים מכריחים `mock` בעצמם, גם אם `.env` אומר אחרת, ומתחילים מעותק נקי של הפלט שלהם. כברירת מחדל הם כותבים רק ל-`demo/_runs/<דמו>/` (מתעלמים ממנו ב-git) ומדפיסים איפה הפלט והדוח, כך ש-`git status` נשאר נקי. `--update-committed` מרענן במכוון את העותקים שב-git (`demo/round2/`, `demo/healing_run/`, `reports/metrics.md`, `reports/healing_demo.md`). בהרצה חוזרת של ה-generator ב-mock על תיקיות שכבר מכילות את אותו מזהה תוכנית תתקבל הודעה עם הפתרון: להריץ לתיקיות זמניות עם `--plans <tmp> --candidates <tmp>`.
-- דגלי הסביבה של הדמו: `ZEROPOM_UI_CHANGE` (שינוי UI מכוון, למשל `search_label_renamed`) ו-`ZEROPOM_MUTANT` (באג מכוון, למשל `delete_user_noop`) מופעלים לפני `python -m pytest` או `agents.healing_agent`, למשל:
+```powershell
+python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --std-only
+# edit <dir>\std\REQ-USERS-04.md (up to 4,000 characters)
+python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --candidates <dir>\candidates --plans <dir>\plans --feedback <dir>\feedback.jsonl --from-std
+```
 
-</div>
+Notes:
+
+- The demos force `mock` themselves, even if `.env` says otherwise, and start from a clean copy of their output. By default they write only to `demo/_runs/<demo>/` (git-ignored) and print where the output and report are, so `git status` stays clean. `--update-committed` deliberately refreshes the copies tracked in git.
+- Running the mock generator again on folders that already contain the same plan id fails with a message pointing to the fix: use fresh scratch folders (`--plans <tmp> --candidates <tmp>`).
+- The demo app has two switches, set before `python -m pytest` or `agents.healing_agent`: `ZEROPOM_UI_CHANGE` (a deliberate UI change, e.g. `search_label_renamed`) and `ZEROPOM_MUTANT` (a deliberate bug, e.g. `delete_user_noop`). Example:
 
 ```powershell
 $env:ZEROPOM_UI_CHANGE = "search_label_renamed"
-python -m agents.healing_agent --only search_users_by_email_fragment --plans <scratch>\plans --feedback <scratch>\fb.jsonl --reports <scratch>\reports --approve
+python -m agents.healing_agent --only search_users_by_email_fragment --plans <dir>\plans --feedback <dir>\fb.jsonl --reports <dir>\reports --approve
 Remove-Item Env:ZEROPOM_UI_CHANGE
 ```
 
-<div dir="rtl">
+## 6. A 10-minute demo path
 
-## 9. הדמו המומלץ
+The two longest commands (steps 6 and 7) can be skipped by opening the committed reports instead.
 
-מסלול של כ-10 דקות בפרויקט. הפקודות הארוכות ביותר (שלבים 6 ו-7) אפשר לדלג עליהן ולפתוח רק את הדוחות המצורפים.
-
-**1. המלכודות.** שש מלכודות מוטמעות בדף הדמו, והן מסומנות בהערות:
-
-</div>
+**1. The traps.** Embedded in the demo page and marked by comments:
 
 ```powershell
-Select-String -Path demo_app\static\app.html -Pattern "Trap"
+Select-String -Path demo_app\static\app.html -Pattern "trap"
 ```
 
-<div dir="rtl">
-
-באנר עוגיות שחוסם לחיצות (1), כפתורי "Add to cart" זהים (2), טבלה אסינכרונית עם שורות לא מסודרות וכפתורי אייקון (3), תפריט שנפתח רק ב-hover (4), כפתור "Create" שמושבת עד שממלאים שדות (5), והודעת toast חולפת (6). המשך ב-`prd/zeropom_demo_prd.md`.
-
-**2. הקטלוג.** מה ה-AI רשאי לעשות:
-
-</div>
+**2. The catalog.** What the AI is allowed to do:
 
 ```powershell
 python -c "from engine.catalog import catalog_text; print(catalog_text())"
 ```
 
-<div dir="rtl">
-
-**3. הסכמה דוחה תוכנית פסולה.** תוכנית עם action שלא קיים ועם CSS selector:
-
-</div>
+**3. The schema rejects an invalid plan.** A plan with an unknown action and a CSS selector:
 
 ```powershell
 python -c "from engine.schema import plan_errors; print(*plan_errors({'test_id': 'bad', 'requirement_id': 'REQ-X-01', 'title': 't', 'steps': [{'step_id': 's1', 'action': 'ui.click_button', 'args': {'text': 'Log in'}}, {'step_id': 's2', 'action': 'ui.smart_click', 'args': {'text': '#login-btn'}}]}), sep=chr(10))"
 ```
 
-<div dir="rtl">
-
-הפלט שנמדד:
-
-</div>
+Output:
 
 ```text
 steps[s1].action: unknown action 'ui.click_button'; did you mean ui.click_in_table_row or ui.smart_click or ui.expect_toast? Use only actions from the catalog
 steps[s2].args.text: looks like a CSS selector; use the visible text or accessible name of the element
 ```
 
-<div dir="rtl">
+These messages are exactly what goes back to the LLM on a retry.
 
-הודעות כאלה הן מה שחוזר ל-LLM ב-retry.
-
-**4. תוכנית JSON מול הטסט שנוצר.** בנו את ה-cache ופתחו את שני הקבצים זה לצד זה:
-
-</div>
+**4. A JSON plan next to the generated test.**
 
 ```powershell
 python -m engine.transpiler
@@ -517,102 +352,70 @@ Get-Content plans\api_user_visible_in_table.json
 Get-Content .zeropom_cache\test_api_user_visible_in_table.py
 ```
 
-<div dir="rtl">
-
-**5. דוח ה-mutation.** פתחו את [`reports/mutation_report.md`](reports/mutation_report.md). להרצה חיה על שני טסטים (כ-24 שניות), עם דוח לקובץ זמני ולא לדוח המצורף:
-
-</div>
+**5. The mutation report.** Open [`reports/mutation_report.md`](reports/mutation_report.md). For a live run on two tests (about 30 s), writing the report to a temp file rather than the committed one:
 
 ```powershell
 python -m engine.mutation_check --only delete_user_from_table cart_totals_ui_and_api --report $env:TEMP\mutation_report.md
 ```
 
-<div dir="rtl">
-
-**6. לולאת הלמידה.** ה-diff בין skill v1 ל-v2, ואז הסבב השני (כ-34 שניות):
-
-</div>
+**6. The learning loop.** The diff between skill v1 and v2, then the second round (about 40 s):
 
 ```powershell
 git diff --no-index skills\history\generator_skill_v1.md skills\generator_skill.md
 python -m demo.run_round2
 ```
 
-<div dir="rtl">
+Then open `demo\_runs\round2\reports\catalog_gaps.md` and `demo\_runs\round2\reports\metrics.md` (the demo prints the paths). They are outside git, so `git status` stays clean. The committed copies are [`reports/catalog_gaps.md`](reports/catalog_gaps.md) and [`reports/metrics.md`](reports/metrics.md). `git diff` exits with 1 when there are differences; that is normal.
 
-פתחו אחר כך את `demo\_runs\round2\reports\catalog_gaps.md` ואת `demo\_runs\round2\reports\metrics.md` (הדמו מדפיס את הנתיבים). הם מחוץ ל-git, ולכן `git status` נשאר נקי. העותקים שב-git: [`reports/catalog_gaps.md`](reports/catalog_gaps.md) ו-[`reports/metrics.md`](reports/metrics.md), ומתרעננים עם `python -m demo.run_round2 --update-committed`. `git diff` מחזיר קוד יציאה 1 כשיש הבדלים, וזה תקין.
-
-**7. דמו הריפוי** (3 תרחישים, כ-4 דקות):
-
-</div>
+**7. The healing demo** (3 scenarios, about 4.5 minutes):
 
 ```powershell
 python -m demo.run_healing_demo
 ```
 
-<div dir="rtl">
+Open `demo\_runs\healing\healing_demo.md` (the demo prints the path; the committed copy is [`reports/healing_demo.md`](reports/healing_demo.md)). The three scenarios: (1) a legitimate UI change (a field label changed): 3 patches approved and the re-run is green; (2) a product bug: 2 bug reports, and the plans are unchanged (same hash); (3) a "sneaky" patch that flips `present: false` to `true`: blocked by the patch policy before a human is even asked.
 
-פתחו את `demo\_runs\healing\healing_demo.md` (הדמו מדפיס את הנתיב; העותק שב-git הוא [`reports/healing_demo.md`](reports/healing_demo.md), ומתרענן עם `--update-committed`). שלושת התרחישים: (1) שינוי UI לגיטימי (תווית השדה השתנתה): 3 patches אושרו והריצה חוזרת ירוקה; (2) באג בפרודקט: 2 דוחות באג, והתוכניות לא השתנו (אותו hash); (3) patch "ערמומי" שהופך `present: false` ל-`true`: נחסם על ידי מדיניות ה-patch לפני שנשאל אדם. `git status` נשאר נקי אחרי הדמו.
+## 7. Real AI mode (OpenRouter)
 
-## 10. מצב AI אמיתי (OpenRouter)
-
-**איך מגדירים.** הקובץ `.env` (לא נכנס ל-git) מכיל:
-
-</div>
+**Configuration.** The `.env` file (git-ignored) holds:
 
 ```text
 ZEROPOM_LLM=mock
-ZEROPOM_LLM_MODEL=<שם המודל ב-OpenRouter, למשל anthropic/claude-sonnet-5.5>
-OPENROUTER_API_KEY=<המפתח שלך>
+ZEROPOM_LLM_MODEL=<an OpenRouter model name, e.g. anthropic/claude-sonnet-5.5>
+OPENROUTER_API_KEY=<your key>
 ```
 
-<div dir="rtl">
-
-ברירת המחדל נשארת `mock`, כך שהרצה לא מכוונת לעולם לא פונה לשירות חיצוני. מעבר ל-backend האמיתי **בטרמינל הנוכחי בלבד**:
-
-</div>
+`.env` stays on `mock`, so an accidental run never reaches an external service. Switch to the real backend **in the current terminal only**:
 
 ```powershell
 $env:ZEROPOM_LLM = "openrouter"
 ```
 
-<div dir="rtl">
-
-והרצה **רק לתיקיות scratch** (`--std-dir`, `--candidates`, `--plans`, `--feedback`), כדי לא לערבב תוצאות אמיתיות ב-`std/`, ב-`plans/` וב-`feedback/` שבפרויקט:
-
-</div>
+and run **only into scratch folders**, so real output doesn't mix into the project's `std/`, `plans/` and `feedback/`:
 
 ```powershell
-python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <scratch>\std --candidates <scratch>\candidates --plans <scratch>\plans --feedback <scratch>\feedback.jsonl
+python -m agents.generator_agent --prd prd\zeropom_demo_prd.md --req REQ-USERS-04 --std-dir <dir>\std --candidates <dir>\candidates --plans <dir>\plans --feedback <dir>\feedback.jsonl
 ```
 
-<div dir="rtl">
+When done, return to `mock`: close the terminal, or `Remove-Item Env:ZEROPOM_LLM`. (A terminal environment variable overrides `.env`.)
 
-כשסיימתם, חזרה ל-`mock`: סגירת הטרמינל, או `Remove-Item Env:ZEROPOM_LLM`.
-
-**שורת ה-backend.** כל סוכן מדפיס אותה ל-stdout בהתחלה, ולכן אי אפשר שהרצה תסתיר באיזה LLM היא משתמשת:
-
-</div>
+**The backend banner.** Every agent prints it to stdout first, so a run can't hide which LLM it used:
 
 ```text
 LLM backend: mock
 LLM backend: openrouter (model anthropic/claude-sonnet-5.5)
 ```
 
-<div dir="rtl">
+(The second line is output measured with `ZEROPOM_LLM=openrouter` and the model from the author's `.env`. Only the model name is shown.)
 
-(הדוגמה השנייה היא הפלט שנמדד עם `ZEROPOM_LLM=openrouter` והמודל מה-`.env` של המחבר: הנקודה היא שמוצג שם המודל בלבד.)
+**Key safety.**
 
-**אבטחה:**
+- The key is **never printed or logged**: it is used only in the `Authorization` header, and it is masked in error messages (tested with a fake key).
+- `.env` is in `.gitignore`.
+- Don't paste keys into chats, issues or commits.
+- LLM input is capped at 16,000 characters, and the check runs before any network call.
 
-- המפתח **לא מודפס ולא נרשם בשום מקום**: הוא משמש רק בכותרת `Authorization`. גם בהודעות שגיאה הוא מוסתר (נבדק בבדיקות עם מפתח מזויף).
-- `.env` ב-`.gitignore`.
-- אל תדביקו מפתחות בצ'אט, ב-issues או ב-commits.
-- קלט ל-LLM מוגבל ל-16,000 תווים, והבדיקה רצה לפני כל קריאה לרשת.
-
-**אומת מול שירות אמיתי.** ב-2026-11-18 המשתמש הריץ את ה-Generator מול OpenRouter עם המודל `anthropic/claude-sonnet-5.5` על `REQ-USERS-04`, לתיקיות scratch. זה הפלט:
-
-</div>
+**A verified real run.** On 2026-11-18 the author ran the generator against OpenRouter with `anthropic/claude-sonnet-5.5` on `REQ-USERS-04`, into scratch folders. Output:
 
 ```text
 LLM backend: openrouter (model anthropic/claude-sonnet-5.5)
@@ -623,54 +426,96 @@ REQ-USERS-04  staged 4  auto-rejected 0  retries 0
   mutation check  users_search_case_insensitive_live_update: strong
 ```
 
-<div dir="rtl">
+The real model added a fourth test case (live, case-insensitive search) beyond the mock's three.
 
-המודל האמיתי הוסיף מקרה בדיקה רביעי (חיפוש live ללא תלות באותיות גדולות/קטנות) מעבר ל-3 המקרים של ה-mock.
+**The honest line:** this is **one run on one requirement**. It shows the pipeline works end to end with a real LLM; it does **not** measure average quality. The overall approval rate for plans from a real model has not been measured. (The run predates the `search_special_chars_break` mutant; it was not repeated.) OpenRouter mode is also covered by unit tests with mocked HTTP (`tests_core/test_agents.py`: request shape, 401/402/429/5xx errors, network failure, malformed response, key masking).
 
-**שורה כנה:** זו **הרצה אחת על דרישה אחת**. היא מוכיחה שהצנרת עובדת מקצה לקצה עם LLM אמיתי; היא **לא** מודדת איכות ממוצעת. שיעור האישור הכללי של תוכניות שמודל אמיתי מפיק עדיין לא נמדד.
+## 8. Design decisions and trade-offs
 
-מעבר לכך, מצב OpenRouter נבדק גם ב-unit tests עם HTTP מדומה (`tests_core/test_agents.py`: מבנה הבקשה, שגיאות 401/402/429/5xx, כשל רשת, תשובה פגומה, והסתרת המפתח).
-
-## 11. החלטות ופשרות
-
-| החלטה | למה | מה ויתרנו עליו |
+| Decision | Why | What we gave up |
 |---|---|---|
-| **JSON במקום קוד** | JSON עם סכמה ניתן לבדיקה מכנית: אפשר להוכיח ש-plan לא מכיל selector, `sleep` או קוד שרירותי. קוד חופשי אי אפשר | גמישות: מה שאין בקטלוג אי אפשר לבטא, וצריך להוסיף block |
-| **יצירת קוד, לא פירוש ה-JSON בזמן ריצה** | טסט pytest רגיל מקבל בחינם את הכלים של pytest ו-Playwright: דיבוג, traces, Allure, ו-stack trace שמצביע על שורה ממשית | שכבת תרגום נוספת שצריך לתחזק (ה-Transpiler וה-source map) |
-| **cache זמני במקום טסטים ב-git** | מקור אמת יחיד: JSON. אין קוד שנערך ביד, ואין סטייה בין התוכנית לקוד. ה"golden test" ב-`tests_core/test_transpiler.py` שומר שהפלט הדטרמיניסטי לא משתנה בלי כוונה | אי אפשר לקרוא או להשוות את קוד הטסט ב-diff של PR. רואים רק את ה-JSON. צריך להריץ את ה-Transpiler כדי לראות קוד |
-| **לולאת feedback במקום RL** | RL על טסטים מועד ל-reward hacking: הסוכן ילמד לייצר טסטים שעוברים, לא טסטים שבודקים. ב-feedback אדם הוא האות היחיד. נשמרים זוגות העדפה (`generated_plan` מול `approved_plan`) ל-RLHF או DPO עתידי | למידה איטית ותלויה בזמן של בני אדם. אין אופטימיזציה אוטומטית |
-| **רלוונטיות mutants לפי דרישה** | כל טסט נבדק רק מול באגים ששוברים את הדרישה שלו, כך ששרידה היא ממצא אמיתי ולא רעש. וגם חוסך זמן: mutant לכל טסט עולה הרצת pytest | כיסוי צר: ~1 mutant לדרישה, ודרישה בלי mutant לא ניתנת למדידה |
-| **אישור אנושי בכל מקום** | תוכנית חדשה, עדכון skill, וכל תיקון: מי שמשפיע על מה שנחשב "ירוק" לא יכול להיות ה-AI | מהירות ו-scale: ה-workflow תלוי בזמן של אדם |
-| **תקציב הקשר מוגבל** | כל חלק בקלט ל-LLM חתוך בקוד (דרישה 4,000, STD 4,000, skill 8,000, סיכום reflection 6,000, ו-16,000 לכל הקלט). עלות ונפח צפויים, וב-context קטן המודל מדויק יותר | לפעמים מידע נחתך. דרישה ארוכה מאוד דורשת פיצול |
-| **טסטים שטוחים (WET) במקום POM** | מקטין blast radius ו-context. לטסט כל מה שהוא צריך | כפילות: אותה סדרת צעדים חוזרת בכמה תוכניות |
-| **Macros ברמה אחת בלבד** | מונע שרשראות קריאות מורכבות שמחזירות את בעיית ה-POM. נאכף בבדיקה | פחות שימוש חוזר |
-| **Mock כברירת מחדל** | הכול רץ offline, דטרמיניסטי וללא עלות. אין קריאה מקרית לשירות חיצוני | הדמואים מוכיחים מנגנון, לא איכות של מודל |
-| **מדיניות patch בקוד, ואימות לפני ה-`y/n`** | התיקון לא יכול להחליש את הטסט, גם אם ה-LLM "משוכנע" שכך נכון | ריפוי מוגבל: רק שינוי ארגומנטים בצעדים קיימים. לא מוסיפים או מוחקים צעדים |
-| **Catalog Slicing מתוכנן, לא Enum DSL** | הקטלוג חסום ובתקציב (26 פעולות), ו-slicing יגדל איתו בלי לשנות את הסכמה. Enum DSL (`action` × `target` × `condition`) נדחה: צירופים תקפים דלילים (ההזיה עוברת משמות לצירופים), Enums לא מבטאים blocks עם פרמטרים, הניתוב כבר חיפוש במילון ב-O(1), ו-`getattr` על מחרוזת שנבנתה ב-AI הוא סיכון אבטחה (ראו "איך הקטלוג גדל") | slicing עדיין לא ממומש (YAGNI): כשהקטלוג יחרוג מהתקציב יהיה צריך לבנות אותו |
-| **ללא תלות ב-selectors** | איתור לפי טקסט נראה ושם נגיש: טסטים ישרדו שינוי DOM, ובודקים את מה שהמשתמש רואה | אפליקציה שלא נגישה (בלי label או שם נגיש) לא תהיה ניתנת לבדיקה בגישה הזו |
+| **JSON, not code** | A schema-validated JSON can be checked mechanically: you can prove a plan contains no selector, `sleep` or arbitrary code. Free-form code can't be | Flexibility: what is not in the catalog can't be expressed; you add a block |
+| **Generated code, not interpreting JSON at run time** | A normal pytest test gets pytest and Playwright tooling for free: debugging, traces, Allure, and a stack trace pointing at a real line | An extra translation layer to maintain (the transpiler and source map) |
+| **The generated code is ephemeral bytecode, not tests in git** | One source of truth: the JSON. No hand-edited code, no drift between plan and code. The golden test in `tests_core/test_transpiler.py` guards that the deterministic output doesn't change unintentionally | You can't read or diff test code in a PR, only the JSON. You have to run the transpiler to see code |
+| **A feedback loop, not RL** | RL on tests invites reward hacking: the agent learns to produce passing tests, not testing tests. With feedback, a human is the only signal. Preference pairs (`generated_plan` vs `approved_plan`) are kept for future RLHF or DPO | Slow learning, bounded by human time. No automatic optimization |
+| **Per-requirement Mutation Check** | A test is checked only against bugs that break its own requirement, so a survivor is a real finding, not noise. It also saves time: every mutant costs a pytest run | Narrow coverage: about 1 to 2 mutants per requirement, and a requirement with no mutant can't be measured |
+| **A human approves everything** | New plan, skill update, every fix: whoever influences what counts as "green" can't be the AI | Speed and scale: the workflow depends on human time |
+| **A bounded context budget** | Every part of an LLM input is cut in code (requirement 4,000, STD 4,000, skill 8,000, reflection summary 6,000, 16,000 for the whole input). Cost and size are predictable, and a small context keeps the model sharper | Information is sometimes cut. A very long requirement has to be split |
+| **Flat WET tests, not POM** | Smaller blast radius and context. A test has everything it needs | Duplication: the same sequence of steps repeats across plans |
+| **Macros are one level deep** | Prevents deep call chains that bring back the POM problem. Enforced by a test | Less reuse |
+| **Mock by default** | Everything runs offline, deterministically and for free. No accidental calls to an external service | The demos prove a mechanism, not a model's quality |
+| **Patch policy in code, validation before the `y/n`** | A fix can't weaken the test, even if the LLM is "convinced" it should | Limited healing: only argument changes in existing steps. No adding or deleting steps |
+| **No selectors** | Locating by visible text and accessible name: tests survive DOM changes and check what the user sees | An inaccessible app (no labels or accessible names) can't be tested this way |
+| **Catalog Slicing planned; Enum DSL with `getattr` routing rejected** | The catalog is capped and within budget (26 actions); slicing would scale it without changing the schema. The Enum DSL (`action` × `target` × `condition`) was rejected: valid combinations are sparse (hallucination just moves from names to combinations), enums can't express blocks with parameters (table rows, API, macros, `field_equals`), routing is already an O(1) dict lookup, and `getattr` on an AI-built string is a security risk | Slicing is not built yet (YAGNI): it will have to be when the catalog exceeds its budget |
 
-## 12. מגבלות ויושר מקצועי
+## 9. Scaling the catalog
 
-- **למידה:** "הלמידה" בסבב השני היא **מתוסרטת במצב mock**: תשובות ה-LLM הן קבצים קבועים ב-`agents/mock_responses/`. היא מוכיחה שהמנגנון עובד מקצה לקצה (reflection, diff, גרסה חדשה, יצירה, review, מדדים), **לא שהמערכת לומדת**. במדדים שבסבב הזה אחוז האישור בלי עריכה ירד מ-83% (v1) ל-67% (v2). אין בזה מסקנה, כי v2 נמדד על 3 תוכניות.
-- **שיעור הריגה (kill rate):** נשען על **1 עד 2 mutants לדרישה** (בהרצה מלאה שנמדדה ב-2026-11-22: 16 הריגות מתוך 18 ב-14 טסטים מדידים). 100% פירושו "תפס את הבאג היחיד ששאלנו עליו", לא "מכסה כל באג". שלושה טסטים (`REQ-NAV-01`) לא ניתנים למדידה כי אין להם mutant.
-- **מדדים:** גדלי המדגם **זעירים**. ב-`reports/metrics.md`: v1 מבוסס על 12 תוכניות שנסקרו, ו-v2 על 3. אי אפשר להסיק מהם מגמה.
-- **שגיאה לא מוסברת:** במהלך Step 5a הופיעה שגיאת setup לסירוגין בטסט לא קשור (איפוס האפליקציה). הסיבה הקרובה: חיבור חדש ל-uvicorn שרץ בתהליך נחתך על ידי המערכת ב-Windows (`WinError 10054/10053`), כ-1 מ-2,500 בקשות (נמדד ב-5,000 קריאות רצופות). **סטטוס: מטופל בעקיפה, לא בשורש.** `post_json` ב-`conftest.py` מנסה שוב עד 3 פעמים רק על ניתוק כזה, ושגיאות אחרות נכשלות מיד. למה ההתנתקות קורית בכלל לא נחקר עד הסוף.
-- **מצב אמיתי:** מצב OpenRouter אומת בהרצה **אחת** מול השירות האמיתי (2026-11-18, `anthropic/claude-sonnet-5.5`, דרישה `REQ-USERS-04`: 4 טסטים, כולם `strong`). זה מוכיח שהצנרת עובדת מקצה לקצה, **לא** איכות ממוצעת: איכות התוכניות ושיעור האישור על פני דרישות רבות לא נמדדו (ראו סעיף 10).
-- **היקף:** כל הבדיקות והמדידות בוצעו על **Windows 11 בלבד** (Python 3.14.2, Playwright 1.65.2, Chromium). לא נבדק על Linux ו-macOS, לא ב-CI, ולא בדפדפנים אחרים.
-- **אפליקציה:** האפליקציה הנבדקת היא חנות דמו קטנה שנבנתה לפרויקט, עם מלכודות מוכרות מראש. אין כאן ראיה לגבי מערכות אמיתיות.
-- **דוח Allure:** ה-Allure CLI לא הותקן בסביבה הזו, ולכן הצגת הדוח לא נבדקה (רק כתיבת `allure-results/`).
+**Today.** 26 actions, and the whole catalog fits the prompt budget. A test enforces **fewer than 50 actions** and **at most 4,000 characters**.
 
-## 13. פתרון תקלות
+**Planned: Catalog Slicing (tool retrieval).** *Not built*, because it isn't needed yet (YAGNI). The idea:
 
-| תקלה | פתרון |
+- The generator receives only a **relevant slice** of the catalog: first by the requirement's domain / namespace tags, then by similarity between the requirement text and the block descriptions (top-k), plus a **fixed core**: `ui.open_page`, `ui.smart_click`, `ui.smart_fill`, `ui.expect_visible` and `check.*`.
+- The schema keeps validating against the **full registry**, not the slice.
+- The 4,000-character cap applies to the **slice**.
+- An "unknown action" triggers one retry with a wider slice.
+- Catalog-gap reports distinguish "missing from the catalog" from "was not in the slice".
+- **The trigger to build it:** the catalog budget test failing.
+
+**Considered and rejected: an Enum DSL** (`action` × `target` × `condition`, routed with `getattr`). The reasons are in the table above.
+
+## 10. Project layout
+
+```text
+ZeroPOM/
+├── README.md, README.he.md
+├── requirements.txt, pytest.ini, conftest.py
+├── .env                       [git-ignored]
+├── prd/                       zeropom_demo_prd.md
+├── std/                       REQ-*.md
+├── plans/                     <test_id>.json  (the source of truth)
+├── skills/                    generator_skill.md, history/
+├── feedback/                  feedback.jsonl
+├── engine/                    catalog, schema, transpiler, mutation_check, failure_capture
+├── agents/                    llm, generator_agent, review_gate, reflection_agent, metrics,
+│                              healing_agent, mock_responses/
+├── blocks/                    ui_blocks, api_blocks, check_blocks, macro_blocks, telemetry
+├── demo_app/                  server.py, mutants.py, ui_changes.py, static/app.html
+├── demo/                      run_round2.py, run_healing_demo.py, committed demo output
+├── tests_core/                tests of the framework itself
+├── reports/                   catalog_gaps.md, healing_demo.md, metrics.md, mutation_report.md
+├── docs/                      architecture_en.png, architecture_he.png
+│
+├── .zeropom_cache/            [generated, git-ignored] tests + source maps, rebuilt every session
+├── candidates/                [generated, git-ignored] plans awaiting review
+├── allure-results/, test-results/   [generated, git-ignored]
+├── .pytest_tmp/               [generated, git-ignored] pytest basetemp
+├── .mutation_*/, .healing_*/  [scratch, git-ignored, removed after each run]
+└── .venv/                     [git-ignored]
+```
+
+`conftest.py` holds the project's only fixtures (server, browser, app state, `api`), builds the cache at session start, and captures failures. `pytest.ini` defines the markers (`slow`, `generated`, ...) and `addopts`: Chromium, screenshots and traces on failure, Allure, and `--basetemp=.pytest_tmp`.
+
+## 11. Limitations and honesty
+
+- **Learning is scripted in mock mode.** The "learning" in the second round replays fixed files in `agents/mock_responses/`. It proves the mechanism works end to end (reflection, diff, new version, generation, review, metrics), **not** that the system learns. In that round, first-pass approval went from 83% (v1) to 67% (v2); that is not a conclusion, because v2 was measured on 3 plans.
+- **The kill rate is relative to the planted mutants.** It rests on **1 or 2 mutants per requirement**. 100% would mean "caught the one bug we asked about", not "covers every bug". The current figure is 16 of 18 (89%), over 14 measurable tests; three tests (`REQ-NAV-01`) are not measurable because they have no mutant.
+- **Small samples.** In `reports/metrics.md`, v1 is based on 12 reviewed plans and v2 on 3. No trend can be drawn.
+- **Mutants live in the app's code.** That's fine for a demo, but it means the app ships with its own bugs behind a switch (`ZEROPOM_ALLOW_MUTATIONS=1`). For a real product, use fault injection at the network layer (Playwright's `page.route`) instead, leaving the application code untouched.
+- **One open flaky test.** During development, an intermittent setup error appeared in an unrelated test (the app reset). The proximate cause: a new connection to the in-process uvicorn was cut by Windows (`WinError 10054/10053`), about 1 in 2,500 requests (measured over 5,000 consecutive calls). **Status: worked around, not root-caused.** `post_json` in `conftest.py` retries up to 3 times, only on such a disconnect; other errors fail immediately. Why the disconnect happens at all was not fully investigated.
+- **Real mode.** OpenRouter mode was verified in **one** run against the real service (2026-11-18, `anthropic/claude-sonnet-5.5`, `REQ-USERS-04`: 4 tests, all `strong`). This shows the pipeline works, **not** average quality (see section 7).
+- **Windows-only verification.** Everything was tested and measured on **Windows 11 only** (Python 3.14.2, Playwright 1.65.2, Chromium). Not tested on Linux or macOS, not in CI, not in other browsers.
+- **The app under test** is a small demo store built for this project, with known traps. It is no evidence about real systems.
+- **Allure.** The Allure CLI was not installed here, so rendering a report was not tested (only writing `allure-results/`).
+
+## 12. Troubleshooting
+
+| Problem | Fix |
 |---|---|
-| `pytest.exe` חסום (Application Control) | הריצו תמיד `python -m pytest` (ואת כל שאר הכלים דרך `python -m ...`) |
-| `ModuleNotFoundError: No module named 'allure'` (או `pydantic`, `fastapi`) | ה-venv לא מופעל בטרמינל הזה: `.\.venv\Scripts\Activate.ps1`, ואז `pip install -r requirements.txt` |
-| סוכן פונה לפתע ל-OpenRouter | בדקו את שורת ה-backend בראש הפלט (`LLM backend: ...`) ואת `ZEROPOM_LLM` ב-`.env` (צריך להיות `mock`). משתנה סביבה בטרמינל גובר על `.env`: `Remove-Item Env:ZEROPOM_LLM` |
-| הרצה מלאה איטית (כ-3 דקות) | `python -m pytest -m "not slow"` (כ-51 שניות). הטסטים ה-`slow` מפעילים הרבה תהליכי דפדפן |
-| ה-generator ב-mock מתנגש בהרצה שנייה (`FAILED REQ-...: plan id ... already exists in ...`) | ה-id של התוכנית כבר קיים ב-`--plans` או ב-`--candidates`, וה-mock לא מכיל תשובת retry לכך. הריצו עם תיקיות scratch חדשות (`--std-dir`, `--candidates`, `--plans`, `--feedback`) |
-| `playwright install` לא הורד, או דפדפן חסר | `python -m playwright install chromium` |
-| `PermissionError: [WinError 5] Access is denied: '...\pytest-of-<user>\pytest-current'` בסוף ריצה שכל הטסטים בה עברו (קוד יציאה שאינו 0) | ניקוי התיקיות הממוספרות של pytest ב-temp של Windows נכשל במחיקת הקישור `pytest-current`. ב-`pytest.ini` מוגדר `--basetemp=.pytest_tmp` (ו-`.pytest_tmp/` ב-`.gitignore`), ואז pytest לא יוצר תיקיות ממוספרות או את הקישור. תהליכי pytest המשניים של בדיקת ה-mutants ושל ה-healing מקבלים כל אחד basetemp משלו בתוך תיקיית ה-scratch שלהם, כדי שלא ימחקו זה לזה קבצים |
-| תוכנית פגומה: `no test is run until they are fixed` | ה-hook של pytest מדפיס את שם הקובץ והשורות הבעייתיות. תקנו את ה-JSON, ובדקו עם `python -m engine.transpiler --check` |
-
-</div>
+| `pytest.exe` is blocked (Application Control) | Always run `python -m pytest` (and every other tool as `python -m ...`) |
+| `ModuleNotFoundError: No module named 'allure'` (or `pydantic`, `fastapi`) | The venv isn't active in this terminal: `.\.venv\Scripts\Activate.ps1`, then `pip install -r requirements.txt` |
+| An agent suddenly calls OpenRouter | Check the backend line at the top of the output (`LLM backend: ...`) and `ZEROPOM_LLM` in `.env` (should be `mock`). A terminal environment variable overrides `.env`: `Remove-Item Env:ZEROPOM_LLM` |
+| The full run is slow | `python -m pytest -m "not slow"`. The `slow` tests start many browser processes |
+| The mock generator collides on a second run (`FAILED REQ-...: plan id ... already exists in ...`) | The plan id already exists in `--plans` or `--candidates`, and the mock has no retry answer for that. Use fresh scratch folders (`--std-dir`, `--candidates`, `--plans`, `--feedback`) |
+| Chromium is missing | `python -m playwright install chromium` |
+| `PermissionError: [WinError 5] Access is denied: '...\pytest-of-<user>\pytest-current'` at the end of an otherwise green run (non-zero exit code) | pytest's cleanup of numbered folders in the Windows temp directory failed to delete the `pytest-current` link. `pytest.ini` sets `--basetemp=.pytest_tmp` (git-ignored), so pytest creates no numbered folders and no link. The sub-pytest processes of the mutation check and healing each get their own basetemp inside their scratch folder so they don't delete each other's files |
+| An invalid plan: `no test is run until they are fixed` | The pytest hook prints the file and the offending lines. Fix the JSON, then check with `python -m engine.transpiler --check` |
